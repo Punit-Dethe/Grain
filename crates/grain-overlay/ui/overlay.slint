@@ -196,7 +196,6 @@ export component OverlayWindow inherits Window {
     in property <string> agent-phase: "starting";
     in property <bool> agent-expanded: false;
     in property <string> agent-label: "Listening…";
-    in property <image> agent-aura-image;
     in property <image> agent-sliver-image;
     in property <float> agent-hover-progress: 0.0;
 
@@ -707,18 +706,6 @@ export component OverlayWindow inherits Window {
         animate background { duration: 360ms; easing: ease; }
         animate border-color { duration: 360ms; easing: ease; }
 
-        // Living multi-color voice-reactive aura (sky blue blended with warm orange/yellow).
-        Image {
-            x: 0px;
-            y: 1px;
-            width: parent.width;
-            height: max(0px, parent.height - 1px);
-            source: root.agent-aura-image;
-            image-fit: fill;
-            opacity: is-sliver ? 0.0 : 1.0;
-            animate opacity { duration: 180ms; easing: ease; }
-        }
-
         // Retracted sliver sweeping bar (warm orange-yellow working / cool blue speaking).
         Image {
             x: 9px;
@@ -753,34 +740,35 @@ export component OverlayWindow inherits Window {
             clicked => { root.agent-open-clicked(); }
         }
 
-        // Compact header row (status label + cancel button).
+        // Compact header row (29px visible interior above the 1px bottom hairline).
         Rectangle {
             x: 0px;
             y: 1px;
             width: parent.width;
-            height: 30px;
+            height: 29px;
             background: transparent;
             opacity: is-sliver ? 0.0 : 1.0;
             animate opacity { duration: 180ms; easing: ease; }
 
             Text {
                 x: 13px;
-                y: 0px;
+                // Optical center: compensate Segoe UI's top accent leading so cap-height
+                // aligns dead-center with the notch and the X icon.
+                y: (parent.height - self.preferred-height) / 2 - 1px;
                 width: max(0px, parent.width - 54px);
-                height: 30px;
+                height: self.preferred-height;
                 text: root.agent-label;
                 color: #f4f3f8;
                 font-size: 12.5px;
                 font-weight: 550;
-                vertical-alignment: center;
                 horizontal-alignment: root.rtl ? right : left;
                 overflow: elide;
             }
 
-            // Close / cancel button (24x24 circle, matches .agent-notch-close).
+            // Close / cancel button (24x24 circle, optically centered inside the 29px interior).
             Rectangle {
                 x: parent.width - 13px - 24px;
-                y: 3px;
+                y: (parent.height - self.height) / 2;
                 width: 24px;
                 height: 24px;
                 border-radius: 12px;

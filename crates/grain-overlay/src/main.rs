@@ -20,8 +20,7 @@ use grain_overlay::protocol::{
     OverlayStrings, WindowPlacement,
 };
 use grain_overlay::wave::{
-    render_agent_sliver_bar, render_agent_voice_aura, render_waveform_rgba, WaveField, WAVE_HEIGHT,
-    WAVE_WIDTH,
+    render_agent_sliver_bar, render_waveform_rgba, WaveField, WAVE_HEIGHT, WAVE_WIDTH,
 };
 use slint::{
     ComponentHandle, Image, LogicalPosition, LogicalSize, Model, ModelRc, PhysicalPosition,
@@ -41,9 +40,6 @@ const AGENT_HOVER_OPEN_SECS: f32 = 0.5;
 const WAVE_RENDER_SCALE: u32 = 2;
 const WAVE_IMG_W: u32 = (WAVE_WIDTH as u32) * WAVE_RENDER_SCALE;
 const WAVE_IMG_H: u32 = (WAVE_HEIGHT as u32) * WAVE_RENDER_SCALE;
-/// Resolution for the Agent notch's smooth multi-color voice aura (9 KB).
-const AGENT_AURA_W: u32 = 150;
-const AGENT_AURA_H: u32 = 15;
 /// Resolution for the retracted 120x6 Agent sliver's sweeping bar (3.2 KB).
 const AGENT_SLIVER_W: u32 = 204;
 const AGENT_SLIVER_H: u32 = 4;
@@ -411,13 +407,9 @@ struct RuntimeState {
     agent_active: bool,
     agent_generation: u64,
     agent_phase: AgentNotchPhase,
-    agent_voice_level: f32,
-    agent_aura_phase: f32,
-    agent_aura_active: f32,
     agent_sliver_phase: f32,
     agent_hover_since: Option<Instant>,
     agent_hover_fired: bool,
-    agent_aura_rgba: Vec<u8>,
     agent_sliver_rgba: Vec<u8>,
     agent_expand_timer: Timer,
     anim_timer: Timer,
@@ -457,13 +449,9 @@ impl RuntimeState {
             agent_active: false,
             agent_generation: 0,
             agent_phase: AgentNotchPhase::Starting,
-            agent_voice_level: 0.0,
-            agent_aura_phase: 0.0,
-            agent_aura_active: 0.0,
             agent_sliver_phase: 0.0,
             agent_hover_since: None,
             agent_hover_fired: false,
-            agent_aura_rgba: vec![0u8; (AGENT_AURA_W * AGENT_AURA_H * 4) as usize],
             agent_sliver_rgba: vec![0u8; (AGENT_SLIVER_W * AGENT_SLIVER_H * 4) as usize],
             agent_expand_timer: Timer::default(),
             anim_timer: Timer::default(),
@@ -501,29 +489,6 @@ impl RuntimeState {
         Image::from_rgba8_premultiplied(buf)
     }
 
-    fn build_agent_aura_image(&mut self) -> Image {
-        render_agent_voice_aura(
-            AGENT_AURA_W,
-            AGENT_AURA_H,
-            self.agent_voice_level,
-            self.agent_aura_phase,
-            self.agent_aura_active,
-            &mut self.agent_aura_rgba,
-        );
-        let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(AGENT_AURA_W, AGENT_AURA_H);
-        for (px, chunk) in buf
-            .make_mut_slice()
-            .iter_mut()
-            .zip(self.agent_aura_rgba.chunks_exact(4))
-        {
-            px.r = chunk[0];
-            px.g = chunk[1];
-            px.b = chunk[2];
-            px.a = chunk[3];
-        }
-        Image::from_rgba8_premultiplied(buf)
-    }
-
     fn build_agent_sliver_image(&mut self) -> Image {
         let speaking = self.agent_phase == AgentNotchPhase::Speaking;
         render_agent_sliver_bar(
@@ -552,7 +517,11 @@ impl RuntimeState {
             return false;
         }
         if self.agent_active {
-            return true;
+            return self.agent_hover_since.is_some()
+                || matches!(
+                    self.agent_phase,
+                    AgentNotchPhase::Working | AgentNotchPhase::Speaking
+                );
         }
         if self.presentation.dictionary.is_some() || self.presentation.clipboard_offer.is_some() {
             return self.countdown_started.is_some() && self.countdown_total_ms > 0;
@@ -856,7 +825,7 @@ fn update_timers(ui_weak: &slint::Weak<OverlayWindow>, state_rc: &Rc<RefCell<Run
                     let dt = now.duration_since(st.last_frame).as_secs_f64().clamp(0.0, 0.1);
                     st.last_frame = now;
 
-                    // Agent listening / working / speaking notch animation loop.
+                    // Agent notch hover-fill & retracted sliver sweep animation loop.
                     if st.agent_active {
                         if let Some(since) = st.agent_hover_since {
                             let prog =
@@ -870,40 +839,15 @@ fn update_timers(ui_weak: &slint::Weak<OverlayWindow>, state_rc: &Rc<RefCell<Run
                             }
                         }
 
-                        match st.agent_phase {
-                            AgentNotchPhase::Starting | AgentNotchPhase::Listening => {
-                                let target_voice = if st.agent_phase == AgentNotchPhase::Listening {
-                                    (st.amplitude.sqrt() * 1.35).min(1.0)
-                                } else {
-                                    0.0
-                                };
-                                let rate = if target_voice > st.agent_voice_level {
-                                    18.0
-                                } else {
-                                    4.5
-                                };
-                                st.agent_voice_level += (target_voice - st.agent_voice_level)
-                                    * (1.0 - (-rate * dt as f32).exp());
-                                let speed = 0.75 + st.agent_voice_level * 1.65;
-                                st.agent_aura_phase = (st.agent_aura_phase + dt as f32 * speed)
-                                    % (std::f32::consts::TAU * 100.0);
-                                let target_active = if st.agent_phase == AgentNotchPhase::Listening {
-                                    1.0
-                                } else {
-                                    0.35
-                                };
-                                st.agent_aura_active += (target_active - st.agent_aura_active)
-                                    * (1.0 - (-8.0 * dt as f32).exp());
-                                let aura = st.build_agent_aura_image();
-                                ui.set_agent_aura_image(aura);
-                            }
-                            AgentNotchPhase::Working | AgentNotchPhase::Speaking => {
-                                // Exact 1.4s sweep matching WORK_PERIOD in grain_notch_sliver.rs.
-                                st.agent_sliver_phase =
-                                    (st.agent_sliver_phase + dt as f32 / 1.4) % 1.0;
-                                let bar = st.build_agent_sliver_image();
-                                ui.set_agent_sliver_image(bar);
-                            }
+                        if matches!(
+                            st.agent_phase,
+                            AgentNotchPhase::Working | AgentNotchPhase::Speaking
+                        ) {
+                            // Exact 1.4s sweep matching WORK_PERIOD in grain_notch_sliver.rs.
+                            st.agent_sliver_phase =
+                                (st.agent_sliver_phase + dt as f32 / 1.4) % 1.0;
+                            let bar = st.build_agent_sliver_image();
+                            ui.set_agent_sliver_image(bar);
                         }
                         return;
                     }
@@ -1155,8 +1099,6 @@ fn handle_host_message(
 
                 let is_new_agent = !st.agent_active || st.agent_generation != generation;
                 if is_new_agent {
-                    st.agent_voice_level = 0.0;
-                    st.agent_aura_active = 0.35;
                     st.agent_hover_since = None;
                     st.agent_hover_fired = false;
                     st.amplitude = 0.0;
@@ -1184,8 +1126,6 @@ fn handle_host_message(
                 ui.set_rtl(st.strings.rtl);
                 ui.set_agent_phase(SharedString::from(phase_str));
                 ui.set_agent_label(SharedString::from(label));
-                let aura = st.build_agent_aura_image();
-                ui.set_agent_aura_image(aura);
                 let bar = st.build_agent_sliver_image();
                 ui.set_agent_sliver_image(bar);
                 ui.set_mode(SharedString::from("agent_notch"));
@@ -1643,25 +1583,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ui_w = ui.as_weak();
         let st_rc = state_rc.clone();
         ui.on_agent_hover_changed(move |hovered| {
-            let mut st = st_rc.borrow_mut();
-            if !st.agent_active || st.hiding {
-                return;
-            }
-            if hovered {
-                if st.agent_hover_since.is_none() {
-                    st.agent_hover_since = Some(Instant::now());
+            {
+                let mut st = st_rc.borrow_mut();
+                if !st.agent_active || st.hiding {
+                    return;
+                }
+                if hovered {
+                    if st.agent_hover_since.is_none() {
+                        st.agent_hover_since = Some(Instant::now());
+                        st.agent_hover_fired = false;
+                        send_action(&OverlayAction::AgentPrewarm {
+                            generation: st.agent_generation,
+                        });
+                    }
+                } else {
+                    st.agent_hover_since = None;
                     st.agent_hover_fired = false;
-                    send_action(&OverlayAction::AgentPrewarm {
-                        generation: st.agent_generation,
-                    });
-                }
-            } else {
-                st.agent_hover_since = None;
-                st.agent_hover_fired = false;
-                if let Some(ui) = ui_w.upgrade() {
-                    ui.set_agent_hover_progress(0.0);
+                    if let Some(ui) = ui_w.upgrade() {
+                        ui.set_agent_hover_progress(0.0);
+                    }
                 }
             }
+            update_timers(&ui_w, &st_rc);
         });
     }
 
@@ -2025,7 +1968,8 @@ mod visual_tests {
         };
         let _working = render_case("5_working", 266, 50, &ui, &mut st);
 
-        // 6. Agent Listening Notch (300x30) — quiet ambient aura & active voice-reactive multi-color aura!
+        // 6. Agent Listening Notch (300x30) — clean obsidian notch, no gradient,
+        // with "Listening…" text and X icon optically vertically centered.
         win.set_size(PhysicalSize::new(300 * 2, 30 * 2));
         win.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
         win.dispatch_event(WindowEvent::Resized {
@@ -2034,35 +1978,44 @@ mod visual_tests {
         st.agent_active = true;
         st.agent_generation = 42;
         st.agent_phase = AgentNotchPhase::Listening;
-        st.agent_aura_active = 1.0;
-        st.agent_aura_phase = 0.85;
-        st.agent_voice_level = 0.0;
         ui.set_mode(SharedString::from("agent_notch"));
         ui.set_agent_phase(SharedString::from("listening"));
         ui.set_agent_label(SharedString::from("Listening…"));
         ui.set_agent_expanded(true);
-        let aura_quiet = st.build_agent_aura_image();
-        ui.set_agent_aura_image(aura_quiet);
         std::thread::sleep(Duration::from_millis(460));
-        let notch_quiet = render_frame(Some("6a_agent_listening_quiet"), 300, 30, &mut st);
-        assert_eq!(notch_quiet[300 * 29].0 >> 24, 0, "bottom-left corner must be rounded transparent");
-        assert!(notch_quiet[150].0 >> 24 > 200, "top-center must be fused opaque");
+        let notch = render_frame(Some("6_agent_listening"), 300, 30, &mut st);
+        assert_eq!(notch[300 * 29].0 >> 24, 0, "bottom-left corner must be rounded transparent");
+        assert!(notch[150].0 >> 24 > 200, "top-center must be fused opaque");
 
-        st.agent_voice_level = 0.85;
-        st.agent_aura_phase = 1.65;
-        let aura_loud = st.build_agent_aura_image();
-        ui.set_agent_aura_image(aura_loud);
-        let notch_loud = render_frame(Some("6b_agent_listening_voice"), 300, 30, &mut st);
-        // Active voice aura must visibly lift color saturation along the lower half of the notch.
-        let colorful_px = notch_loud[300 * 14..300 * 28]
-            .iter()
-            .filter(|p| {
-                let r = ((p.0 >> 16) & 0xff) as i32;
-                let g = ((p.0 >> 8) & 0xff) as i32;
-                let b = (p.0 & 0xff) as i32;
-                (r - b).abs() > 35 || (g - r).abs() > 35
-            })
-            .count();
-        assert!(colorful_px > 1200, "voice-reactive multi-color gradient must be vividly visible: {colorful_px}");
+        // Compute vertical centroid of bright foreground pixels for text (x=10..120) and X (x=255..292).
+        let centroid_y = |x0: usize, x1: usize| -> f32 {
+            let mut sum_y = 0.0_f32;
+            let mut sum_w = 0.0_f32;
+            for y in 2..28 {
+                for x in x0..x1 {
+                    let p = notch[y * 300 + x].0;
+                    let r = ((p >> 16) & 0xff) as f32;
+                    let g = ((p >> 8) & 0xff) as f32;
+                    let b = (p & 0xff) as f32;
+                    let lum = (r + g + b) / 3.0;
+                    if lum > 45.0 {
+                        sum_y += (y as f32) * lum;
+                        sum_w += lum;
+                    }
+                }
+            }
+            assert!(sum_w > 0.0, "expected bright pixels in x={x0}..{x1}");
+            sum_y / sum_w
+        };
+        let text_cy = centroid_y(10, 120);
+        let close_cy = centroid_y(255, 292);
+        assert!(
+            (text_cy - 14.5).abs() <= 1.6,
+            "Listening label should be vertically centered (~14.5px), got {text_cy:.2}"
+        );
+        assert!(
+            (close_cy - 14.5).abs() <= 1.2,
+            "Close X icon should be vertically centered (~14.5px), got {close_cy:.2}"
+        );
     }
 }

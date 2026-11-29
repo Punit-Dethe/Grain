@@ -371,37 +371,9 @@ html[data-window="agent-panel"] body {
   transition-delay: 90ms, 0ms;
 }
 
-/* The voice: a living multi-color light-blue, warm orange & golden-yellow aura
-   lifted and brightened by the mic level (matches the native Slint notch). */
+/* Voice gradient indicator disabled for now. */
 .agent-notch-voice {
-  position: absolute;
-  z-index: -1;
-  inset: 0;
-  pointer-events: none;
-  opacity: 0;
-  transform-origin: bottom;
-  will-change: transform, opacity, background-position;
-  background:
-    linear-gradient(to top, transparent, var(--agc-bg) 82%),
-    linear-gradient(
-      90deg,
-      rgba(56, 189, 248, 0.72) 0%,
-      rgba(125, 211, 252, 0.68) 25%,
-      rgba(253, 224, 71, 0.72) 50%,
-      rgba(251, 146, 60, 0.76) 75%,
-      rgba(56, 189, 248, 0.72) 100%
-    );
-  background-size: 100% 100%, 200% 100%;
-  animation: agent-voice-drift 4.5s linear infinite;
-}
-
-@keyframes agent-voice-drift {
-  from {
-    background-position: 0 0, 0% 0;
-  }
-  to {
-    background-position: 0 0, 200% 0;
-  }
+  display: none;
 }
 
 .agent-notch-control,
