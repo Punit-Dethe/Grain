@@ -1120,6 +1120,7 @@ pub fn run(cli_args: CliArgs) {
             Some(vec![]),
         ))
         .manage(cli_args.clone())
+        .manage(notices::NoticeStore::default())
         .manage(grain_update::UpdateState::default())
         .setup(move |app| {
             specta_builder.mount_events(app);
