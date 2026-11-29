@@ -28,12 +28,11 @@ python scripts/ui_parity.py --commands # what nothing calls any more
 
 ## Backend-only — internal bookkeeping, never user-facing
 
-
-| Field                     | Reason                                                                                                                                                                |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `settings_schema_version` | Internal settings-file format version used to run migrations after upgrades; never user-configurable.                                                                 |
-| `onboarding_completed`    | Internal first-run completion state, saved by the Finish action through `complete_onboarding`; it controls startup routing and is not a user-configurable preference. |
-| `extension_developer_mode` | Debug-only access to development MCP providers. The acceptance harness controls it through its isolated command. |
+| Field                      | Reason                                                                                                                                                                |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `settings_schema_version`  | Internal settings-file format version used to run migrations after upgrades; never user-configurable.                                                                 |
+| `onboarding_completed`     | Internal first-run completion state, saved by the Finish action through `complete_onboarding`; it controls startup routing and is not a user-configurable preference. |
+| `extension_developer_mode` | Debug-only access to development MCP providers. The acceptance harness controls it through its isolated command.                                                      |
 
 ## Write-only by design
 
@@ -48,7 +47,9 @@ python scripts/ui_parity.py --commands # what nothing calls any more
 load policy keeps it enabled. Its master toggle and Tauri command are removed;
 capture policy controls when AI processing runs.
 
-| Field                 | Reason                                                                                                                                                                                                                                                                                                                                                                                                       |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `custom_filler_words` | Handy keeps this power-user override backend-only and exposes only the master filler-removal toggle. Grain mirrors that product boundary instead of inventing a fork-only editor.                                                                                                                                                                                                                            |
-| `selected_model` | The single dictation model, selected by Handy's catalogue via `set_active_model` rather than a generic settings updater. Shared by streaming, batch and the reviewed Flow exception. |
+| Field                            | Reason                                                                                                                                                                                                                       |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `custom_filler_words`            | Handy keeps this power-user override backend-only and exposes only the master filler-removal toggle. Grain mirrors that product boundary instead of inventing a fork-only editor.                                            |
+| `selected_model`                 | The single dictation model, selected by Handy's catalogue via `set_active_model` rather than a generic settings updater. Shared by streaming, batch and the reviewed Flow exception.                                         |
+| `airpods_mode`                   | From the Handy sync (#1991): read by `handy/managers/audio.rs` to avoid silent AirPods recordings on macOS. Handy's toggle is frontend code Grain did not take; a Grain toggle is not built yet, so it stays at its default. |
+| `language_detection_window_secs` | From the Handy sync (#2331): the backend language detector's window. Its settings UI is queued in `.tether/notes/DEFERRED-PORTS.md` with the rest of the language-detection screen.                                          |

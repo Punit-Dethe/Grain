@@ -23,9 +23,9 @@ React/TypeScript. Prioritize correctness, memory and CPU use, then maintainabili
   Keep the Handy-derived backend under `src-tauri/src/handy/` aligned with
   upstream. Mark integration hooks with `[GRAIN]`.
 - Grain owns `src/`. Review upstream frontend changes for relevant backend
-  knowledge and port that knowledge into Rust. Follow the
-  [upstream runbook](Upstream/UPSTREAM.md) and
-  [divergence policy](Upstream/UPSTREAM-DIVERGENCE.md) for upstream work.
+  knowledge and port that knowledge into Rust. Upstream work uses the
+  external `tether` tool: follow [.tether/AGENT.md](.tether/AGENT.md) and the
+  sync notes in [.tether/notes/](.tether/notes/README.md).
 - Use Tauri commands from the frontend to Rust and Tauri events from Rust to
   the frontend. See the [architecture guide](docs/ARCHITECTURE.md).
 
@@ -33,12 +33,6 @@ React/TypeScript. Prioritize correctness, memory and CPU use, then maintainabili
 
 - Use the [build guide](docs/BUILD.md) for platform setup and run relevant
   type checks, lint, tests, builds, parity checks, and Rust checks.
-- Keep UI 2.0 overhaul work on `ui/grain-2.0` until the user requests the merge.
-- Verify visual changes in the real Tauri app. Use
-  [the maintained Agent harness](tests/agent-harness/README.md) for automated
-  acceptance with isolated profiles, scoped credentials, owned-process cleanup,
-  and recorded evidence. Browser replicas and mock Tauri shims are out of scope.
-  Give the user the real run commands for visual approval at the end of each UI phase.
 
 ## Handoff
 
