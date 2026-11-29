@@ -680,8 +680,10 @@ export component OverlayWindow inherits Window {
             root.agent-phase == "working" || root.agent-phase == "speaking";
         property <bool> is-retracted:
             !root.agent-expanded || is-working-sliver || root.agent-phase == "closing";
-        // When autohide is on, opening/closing listening goes straight to/from
-        // nothing (height 0 + opacity 0) with no intermediate resting sliver.
+        // Separate animations for autohide vs resting-sliver modes:
+        // - autohide ON: blooms symmetrically out from top-center nothing (0x0 <-> 300x24)
+        //   with no intermediate resting sliver.
+        // - autohide OFF: expands cleanly out of and back into the 120x6 sliver.
         property <bool> is-hidden-edge:
             root.agent-autohide && !is-working-sliver && is-retracted;
         property <bool> is-sliver:
@@ -689,14 +691,14 @@ export component OverlayWindow inherits Window {
 
         property <length> target-w:
             is-hidden-edge
-                ? 220px
+                ? 0px
                 : (is-sliver ? 120px : min(300px, max(120px, root.width)));
         property <length> target-h:
             is-hidden-edge
                 ? 0px
                 : ((is-sliver ? 6px : min(24px, max(6px, root.height))) + 1px);
         property <length> target-r:
-            is-hidden-edge ? 10px : (is-sliver ? 6px : 12px);
+            is-hidden-edge ? 0px : (is-sliver ? 6px : 12px);
 
         width: target-w;
         height: target-h;
@@ -711,18 +713,17 @@ export component OverlayWindow inherits Window {
         border-width: 1px;
         border-color: is-retracted ? transparent : #ffffff1c;
         background: is-sliver ? #030305 : #0a0a0e;
-        opacity: is-hidden-edge ? 0.0 : 1.0;
+        // Keep full opacity throughout the 0x0 <-> 300x24 physical center manifold
+        // motion so it reads as a true geometric unfold/fold rather than a fade-pop.
+        opacity: (is-hidden-edge && self.height < 1.5px) ? 0.0 : 1.0;
         clip: true;
 
-        // 240ms completes cleanly inside AGENT_HIDE_ANIM_MS (280ms) so the close
-        // animation never gets cut off mid-flight.
-        animate width { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-        animate height { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-        animate border-bottom-left-radius { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-        animate border-bottom-right-radius { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate width { duration: 260ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate height { duration: 260ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate border-bottom-left-radius { duration: 260ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate border-bottom-right-radius { duration: 260ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
         animate background { duration: 220ms; easing: ease; }
-        animate border-color { duration: 220ms; easing: ease; }
-        animate opacity { duration: 200ms; easing: ease-out; }
+        animate border-color { duration: 200ms; easing: ease; }
 
         // Retracted sliver sweeping bar (warm orange-yellow working / cool blue speaking).
         Image {
@@ -757,6 +758,7 @@ export component OverlayWindow inherits Window {
         }
 
         // Compact header row (23px visible interior above the 1px bottom hairline).
+        // Content fades out swiftly (90ms) on close so it never squishes as the shell folds.
         Rectangle {
             x: 0px;
             y: 1px;
@@ -764,7 +766,7 @@ export component OverlayWindow inherits Window {
             height: 23px;
             background: transparent;
             opacity: is-retracted ? 0.0 : 1.0;
-            animate opacity { duration: 150ms; easing: ease; }
+            animate opacity { duration: 110ms; easing: ease; }
 
             Text {
                 x: 12px;

@@ -225,14 +225,13 @@ html[data-window="agent-panel"] body {
     background-color var(--notch-close) ease;
 }
 
-/* When the resting sliver is auto-hidden, retract cleanly straight into nothing
-   instead of stopping on an intermediate 120x6 sliver. */
+/* When the resting sliver is auto-hidden, fold cleanly into the top-center
+   point (0x0) instead of stopping on an intermediate 120x6 sliver. */
 .agent-notch[data-autohide].is-closing,
 .agent-notch[data-autohide].is-reply.is-fit.is-closing {
-  width: min(220px, 100vw);
+  width: 0px;
   height: 0px;
-  opacity: 0;
-  border-radius: 0 0 12px 12px;
+  border-radius: 0;
 }
 
 .agent-notch.is-closing .agent-notch-header > *,

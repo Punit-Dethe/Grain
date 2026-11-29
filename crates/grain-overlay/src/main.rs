@@ -32,8 +32,10 @@ slint::include_modules!();
 
 /// Duration to wait for the exit fade before unmapping the native OS window.
 const HIDE_ANIM_MS: u64 = 240;
-/// Duration to wait for the Agent notch retract animation (240ms) before unmapping.
-const AGENT_HIDE_ANIM_MS: u64 = 280;
+/// Safety fallback hide delay when closing the Agent notch (host normally sends
+/// an immediate hide right after the native resting sliver is revealed so the
+/// handoff has zero blank gap).
+const AGENT_HIDE_ANIM_MS: u64 = 380;
 /// Hover duration before opening the full Agent chat WebView (matches grain_notch_sliver.rs).
 const AGENT_HOVER_OPEN_SECS: f32 = 0.5;
 /// 2x supersampled analytical SDF rasterization scale for the 51x26 waveform.
@@ -1095,6 +1097,21 @@ fn handle_host_message(
             let show_gen;
             {
                 let mut st = state_rc.borrow_mut();
+                // Fast-path: Starting -> Listening on the same active summon has the
+                // exact same visual ("Listening…"), so avoid touching placement or
+                // images mid-expansion animation (prevents frame jitter).
+                if st.agent_active
+                    && !st.hiding
+                    && st.agent_generation == generation
+                    && placement.is_none()
+                    && st.agent_phase == AgentNotchPhase::Starting
+                    && phase == AgentNotchPhase::Listening
+                {
+                    st.agent_phase = phase;
+                    ui.set_agent_phase(SharedString::from("listening"));
+                    return;
+                }
+
                 st.show_generation = st.show_generation.wrapping_add(1);
                 show_gen = st.show_generation;
                 st.hide_timer.stop();
@@ -1131,8 +1148,10 @@ fn handle_host_message(
                 ui.set_agent_autohide(st.agent_notch_autohide);
                 ui.set_agent_phase(SharedString::from(phase_str));
                 ui.set_agent_label(SharedString::from(label));
-                let bar = st.build_agent_sliver_image();
-                ui.set_agent_sliver_image(bar);
+                if matches!(phase, AgentNotchPhase::Working | AgentNotchPhase::Speaking) {
+                    let bar = st.build_agent_sliver_image();
+                    ui.set_agent_sliver_image(bar);
+                }
                 ui.set_mode(SharedString::from("agent_notch"));
 
                 let wants_expanded = matches!(
@@ -1140,7 +1159,8 @@ fn handle_host_message(
                     AgentNotchPhase::Starting | AgentNotchPhase::Listening
                 );
                 if is_new_agent && wants_expanded {
-                    // Paint frame 0 as the 120x6 resting sliver so it expands smoothly into 300x30.
+                    // Paint frame 0 retracted (0x0 if autohide, 120x6 sliver otherwise)
+                    // then expand smoothly on the very next frame.
                     ui.set_agent_expanded(false);
                     need_expand_kick = true;
                 } else {
@@ -1152,8 +1172,6 @@ fn handle_host_message(
                 if !st.window_visible {
                     let _ = ui.show();
                     st.window_visible = true;
-                } else if let Some(p) = st.last_placement {
-                    apply_placement(ui, p);
                 }
             }
             if need_expand_kick {

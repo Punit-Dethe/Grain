@@ -43,9 +43,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, KillTimer, LoadCursorW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, LoadCursorW,
     MsgWaitForMultipleObjects, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
-    SetCursor, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow,
+    SetCursor, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow,
     CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, MSG, PM_REMOVE, QS_ALLINPUT,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_QUIT, WM_SETCURSOR, WM_TIMER,
@@ -54,7 +54,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 const WM_SLINT_WAKE: u32 = WM_APP + 1;
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
-const WAKE_TIMER_ID: usize = 1;
 const INFINITE_MS: u32 = 0xFFFF_FFFF;
 
 /// Premultiplied BGRA pixel matching Win32 32-bit top-down DIB + `AC_SRC_ALPHA`.
@@ -435,6 +434,9 @@ impl WindowAdapter for LayeredWindowAdapter {
     fn set_size(&self, size: WindowSize) {
         let sf = self.scale_factor.get();
         let phys = size.to_physical(sf);
+        if self.size.get() == phys {
+            return;
+        }
         self.size.set(phys);
         self.sync_slint_geometry();
         self.needs_redraw.set(true);
@@ -447,6 +449,9 @@ impl WindowAdapter for LayeredWindowAdapter {
     fn set_position(&self, position: WindowPosition) {
         let sf = self.scale_factor.get();
         let phys = position.to_physical(sf);
+        if self.pos.get() == phys {
+            return;
+        }
         self.pos.set(phys);
         // If a resize/redraw is already pending this frame, let UpdateLayeredWindow
         // apply the new position + size + pixels atomically (no 1-frame jump).
@@ -674,8 +679,6 @@ impl Platform for WinLayeredPlatform {
     }
 
     fn run_event_loop(&self) -> Result<(), PlatformError> {
-        let hwnd = self.queue.hwnd.load(Ordering::Acquire) as HWND;
-
         loop {
             // 1. Drain cross-thread closures posted via invoke_from_event_loop.
             loop {
@@ -729,7 +732,9 @@ impl Platform for WinLayeredPlatform {
             // 5. Sleep efficiently with 0% CPU until either the next Slint animation
             //    frame/timer or a Win32/IPC wakeup message arrives.
             //    `duration_until_next_timer_update()` does NOT include active
-            //    property animations, so cap wait to ~16ms while animating.
+            //    property animations. Using 8ms (half of Windows' 15.6ms timer tick)
+            //    guarantees waking on the very next system tick (~64fps) instead of
+            //    overshooting into alternating 32fps/64fps jitter.
             let animating = ACTIVE_ADAPTER.with(|slot| {
                 slot.borrow()
                     .as_ref()
@@ -738,20 +743,14 @@ impl Platform for WinLayeredPlatform {
             let timer_wait = slint::platform::duration_until_next_timer_update()
                 .map(|d| d.as_millis().clamp(1, u32::MAX as u128) as u32);
             let timeout_ms = match (animating, timer_wait) {
-                (true, Some(ms)) => ms.min(16),
-                (true, None) => 16,
+                (true, Some(ms)) => ms.min(8),
+                (true, None) => 8,
                 (false, Some(ms)) => ms,
                 (false, None) => INFINITE_MS,
             };
 
             unsafe {
-                if !hwnd.is_null() && timeout_ms != INFINITE_MS {
-                    SetTimer(hwnd, WAKE_TIMER_ID, timeout_ms, None);
-                }
                 MsgWaitForMultipleObjects(0, ptr::null(), 0, timeout_ms, QS_ALLINPUT);
-                if !hwnd.is_null() {
-                    KillTimer(hwnd, WAKE_TIMER_ID);
-                }
             }
         }
 

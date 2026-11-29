@@ -2980,7 +2980,15 @@ fn close_panel_animated(app: &AppHandle, generation: u64) {
     let _ = app.emit_to(PANEL_LABEL, "agent-dismiss", ());
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(NOTCH_CLOSE).await;
+        // Wait for the 260ms retract animation to settle (280ms for Slint-only
+        // listening notch; NOTCH_CLOSE = 340ms when an open WebView panel closes).
+        let has_webview = app.get_webview_window(PANEL_LABEL).is_some();
+        tokio::time::sleep(if has_webview {
+            NOTCH_CLOSE
+        } else {
+            Duration::from_millis(280)
+        })
+        .await;
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             if handle
@@ -2993,10 +3001,23 @@ fn close_panel_animated(app: &AppHandle, generation: u64) {
             if let Some(panel) = handle.get_webview_window(PANEL_LABEL) {
                 let _ = panel.close();
             } else {
-                // No Destroyed event will release them or restore the resting sliver.
+                // Reveal the native resting sliver FIRST (while Slint still holds the
+                // pixel-identical settled sliver frame), then unmap Slint 25ms later so
+                // there is zero blank gap or disappear-then-reappear flicker.
                 crate::grain_notch_sliver::set_hidden(&handle, false);
                 unregister_transient_shortcuts_deferred(&handle);
                 close_keeping_chat(&handle);
+                let cleanup_app = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    if cleanup_app
+                        .try_state::<AgentState>()
+                        .map(|state| state.summon_gen.load(Ordering::SeqCst))
+                        == Some(generation)
+                    {
+                        crate::grain_slint_overlay::agent_notch_hide(true);
+                    }
+                });
             }
         });
     });
