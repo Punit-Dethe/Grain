@@ -12,6 +12,89 @@ use tauri::{AppHandle, Emitter, Manager};
 /// Grain's visual clearance above Handy's platform-specific bottom placement.
 pub const BOTTOM_RAISE: f64 = 16.0;
 
+const OVERLAY_LABEL: &str = "recording_overlay";
+
+/// How often a live overlay WebView is checked for idleness. One that stayed
+/// hidden and unshown for a whole period is destroyed, so back-to-back
+/// dictations keep an instant pill while an idle Grain holds no WebView (nor,
+/// with the main window closed, the WebView2 runtime) at all.
+#[cfg(not(target_os = "macos"))]
+const OVERLAY_IDLE_CHECK: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Bumped on every show, so the idle check can tell "unused since last look".
+static OVERLAY_USE: AtomicU64 = AtomicU64::new(0);
+
+/// One idle watcher per live overlay WebView.
+#[cfg(not(target_os = "macos"))]
+static OVERLAY_WATCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// [GRAIN] Build the overlay WebView if it is not alive, before every Grain
+/// show (Handy's show path skips a missing window). A cold WebView misses the
+/// first `show-overlay` event, so the overlay replays the presentation from
+/// `overlay_snapshot` on mount. Never call from a sync command: building a
+/// window there deadlocks on Windows.
+fn ensure_window(app: &AppHandle) {
+    if crate::settings::get_settings(app).overlay_style == crate::settings::OverlayStyle::None {
+        return;
+    }
+    OVERLAY_USE.fetch_add(1, Ordering::AcqRel);
+    if app.get_webview_window(OVERLAY_LABEL).is_none() {
+        crate::overlay::create_recording_overlay(app);
+    }
+    watch_idle(app);
+}
+
+#[cfg(target_os = "macos")]
+fn watch_idle(_app: &AppHandle) {} // The resident NSPanel is never rebuilt.
+
+/// Destroy the overlay once it has been hidden and unshown for a full
+/// `OVERLAY_IDLE_CHECK`, whichever code (Grain or Handy) hid it. Runs only
+/// while the WebView exists, so an idle Grain has no timer either.
+#[cfg(not(target_os = "macos"))]
+fn watch_idle(app: &AppHandle) {
+    if OVERLAY_WATCHED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut seen = OVERLAY_USE.load(Ordering::Acquire);
+        loop {
+            tokio::time::sleep(OVERLAY_IDLE_CHECK).await;
+            let now = OVERLAY_USE.load(Ordering::Acquire);
+            if now != seen {
+                seen = now;
+                continue;
+            }
+            let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+            let handle = app.clone();
+            let posted = app.run_on_main_thread(move || {
+                let released = match handle.get_webview_window(OVERLAY_LABEL) {
+                    None => true,
+                    Some(window) if OVERLAY_USE.load(Ordering::Acquire) != now => {
+                        drop(window);
+                        false
+                    }
+                    Some(window) if window.is_visible().unwrap_or(true) => false,
+                    Some(window) => {
+                        log::debug!("[GRAIN] releasing the idle recording overlay WebView");
+                        let _ = window.destroy();
+                        true
+                    }
+                };
+                if released {
+                    // Cleared on the main thread, where ensure_window runs, so
+                    // a show racing this release always starts a new watcher.
+                    OVERLAY_WATCHED.store(false, Ordering::Release);
+                }
+                let _ = done_tx.send(released);
+            });
+            if posted.is_err() || done_rx.await.unwrap_or(true) {
+                break;
+            }
+        }
+    });
+}
+
 pub(crate) fn confirmation_dimensions(state: &str) -> Option<(f64, f64)> {
     matches!(state, "dictionary" | "copy").then_some((400.0, 176.0))
 }
@@ -262,6 +345,7 @@ fn show_capture_main(app: &AppHandle, live_preview: bool) {
         *value = presentation;
         publish(app, &value);
     }
+    ensure_window(app);
     if streaming {
         crate::overlay::show_streaming_overlay(app);
     } else {
@@ -299,6 +383,7 @@ fn show_processing_main(app: &AppHandle) {
         value.state = "processing".into();
         publish(app, &value);
         drop(value);
+        ensure_window(app);
         crate::overlay::show_processing_overlay(app);
     }
 }
@@ -446,6 +531,7 @@ fn on_event_main(app: &AppHandle, event: &DaemonEvent) {
             .emit_stream_working(crate::managers::transcription::StreamWorkKind::Transcribing);
     }
     if let Some(state) = show {
+        ensure_window(app);
         crate::overlay::show_overlay_state(app, state);
     }
     if hide {
@@ -511,6 +597,7 @@ pub(crate) fn show_dictionary_suggestion(
         });
         publish(&handle, &value);
         drop(value);
+        ensure_window(&handle);
         crate::overlay::show_overlay_state(&handle, "dictionary");
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep_until(deadline).await;

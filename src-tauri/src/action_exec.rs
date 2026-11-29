@@ -216,9 +216,8 @@ pub(crate) async fn run_agent_calls(
             .map(|(index, result)| (index, mcp_outcome(result, &prepared[index])))
             .collect::<Vec<_>>()
     });
-    // Compiled tools (Grain Pilot, Grain Recall) run one after another, in the
-    // order the model wrote them, alongside the MCP batches: browser steps
-    // (open, then read, then click) act on one shared tab.
+    // Compiled tools (Grain Recall) run one after another, in the order the
+    // model wrote them, alongside the MCP batches.
     let compiled_run = async {
         let mut done = Vec::with_capacity(compiled.len());
         for index in compiled {

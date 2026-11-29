@@ -2,7 +2,7 @@
 
 The Extensions page has one search field and three areas:
 
-- **Connected:** the built-ins (Exa web search, Grain Pilot) always first, then
+- **Connected:** the built-ins (Exa web search, Grain Recall) always first, then
   every connected Composio app. Each has a switch; turning one off keeps its
   account signed in and hides its tools from the Agent. An in-progress turn
   drops those tools on its next model round.
@@ -22,11 +22,9 @@ execution paths are shared with custom MCP servers.
 
 ## Built-ins and custom servers
 
-Exa and Grain Pilot are defined in the [Rust catalog](../../../src-tauri/src/grain_mcp.rs).
-Pilot connects to the [browser extension](../../../browser-extension) via the
-native messaging host. The bundled Exa mark is Exa's GitHub avatar, the Pilot
-mark is Grain's own, and the Composio illustration uses [Simple Icons](https://simpleicons.org/)
-(CC0).
+Exa and Grain Recall are defined in the [Rust catalog](../../../src-tauri/src/grain_mcp.rs).
+The bundled Exa mark is Exa's GitHub avatar, the Recall mark is Grain's own,
+and the Composio illustration uses [Simple Icons](https://simpleicons.org/) (CC0).
 
 To connect a remote Streamable HTTP MCP server, open **Extensions → Add custom MCP**,
 enter the HTTPS endpoint, and select its authentication mode. Sign in when

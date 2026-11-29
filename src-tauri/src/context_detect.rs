@@ -32,7 +32,7 @@ use std::fmt::Write as _;
 ///
 /// A submodule for the same reason [`app_catalog`] is one: a peer module needs a
 /// line in the Handy-derived `lib.rs`, whose module block is a live
-/// merge-conflict surface (see `Upstream/UPSTREAM.md`). It also happens to be
+/// merge-conflict surface (see `.tether/notes/DEVIATIONS.md`). It also happens to be
 /// the honest structure — composing the prompt is the second half of this
 /// module's job, and the two must agree about what a layer is.
 #[path = "prompt_stack.rs"]
@@ -55,7 +55,7 @@ use prompt_stack::PromptStack;
 ///
 /// The second is the Handy boundary: a peer module needs a line in `lib.rs`,
 /// which is Handy-derived and whose module block is a live merge-conflict
-/// surface (see `Upstream/UPSTREAM.md`). Declaring it here costs upstream
+/// surface (see `.tether/notes/DEVIATIONS.md`). Declaring it here costs upstream
 /// nothing.
 #[path = "app_catalog.rs"]
 pub(crate) mod app_catalog;
