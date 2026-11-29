@@ -1417,6 +1417,10 @@ pub fn run(cli_args: CliArgs) {
                 api.prevent_exit();
             }
         }
+        if let tauri::RunEvent::Exit = &event {
+            // [GRAIN] End any warm local MCP server processes with the app.
+            grain_mcp::local::stop_at_exit();
+        }
     });
 }
 
@@ -1537,6 +1541,8 @@ fn command_bindings() -> Builder<tauri::Wry> {
             grain_mcp::composio::composio_set_enabled,
             grain_mcp::connections::mcp_connections_list,
             grain_mcp::connections::mcp_connection_import,
+            grain_mcp::connections::mcp_connection_import_bundle,
+            grain_mcp::connections::mcp_connection_test,
             grain_mcp::connections::mcp_connection_replace,
             grain_mcp::connections::mcp_connection_remove,
             grain_mcp::connections::mcp_connection_set_enabled,

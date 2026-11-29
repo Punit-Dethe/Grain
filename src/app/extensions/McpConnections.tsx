@@ -8,7 +8,7 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
-import { Box, Plus } from "lucide-react";
+import { Globe, Plus, Server, Terminal, X } from "lucide-react";
 import {
   commands,
   type ConnectionView,
@@ -24,9 +24,155 @@ type AccountStatus = Pick<
   "connected" | "enabled" | "state" | "client_id_configured"
 >;
 type Row = Connection & { account?: AccountStatus; statusError?: string };
+type Transport = "stdio" | "local-http" | "remote";
+/** `stored`: the vault already holds a value; a blank field keeps it. */
+type EnvRow = { key: string; value: string; stored: boolean };
+type Draft = {
+  transport: Transport;
+  name: string;
+  url: string;
+  authentication: string;
+  command: string;
+  /** One argument per line, so quotes and spaces need no escaping. */
+  args: string;
+  cwd: string;
+  env: EnvRow[];
+};
+
+const TRANSPORTS: { value: Transport; label: string; hint: string }[] = [
+  {
+    value: "stdio",
+    label: "Local command",
+    hint: "Runs a program on this PC, such as npx or uvx.",
+  },
+  {
+    value: "local-http",
+    label: "Local URL",
+    hint: "A server already running on this PC at localhost.",
+  },
+  {
+    value: "remote",
+    label: "Remote URL",
+    hint: "An HTTPS server on the internet, using Streamable HTTP.",
+  },
+];
+
+const CONFIG_EXAMPLE = `{
+  "mcpServers": {
+    "filesystem": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "C:\\\\Notes"]
+    }
+  }
+}`;
+
 const owner = (row: Connection) => [row.id, row.revision] as const;
 const cancelSignIn = (row: Connection) =>
   commands.mcpCancelSignIn("configured-" + row.id).then(unwrapResult);
+
+const emptyDraft = (): Draft => ({
+  transport: "stdio",
+  name: "",
+  url: "",
+  authentication: "oauth",
+  command: "",
+  args: "",
+  cwd: "",
+  env: [],
+});
+
+const draftFrom = (row: Connection): Draft => ({
+  transport: row.transport as Transport,
+  name: row.name,
+  url: row.url,
+  authentication: row.authentication,
+  command: row.command ?? "",
+  args: row.args.join("\n"),
+  cwd: row.cwd ?? "",
+  env: row.envKeys.map((key) => ({ key, value: "", stored: true })),
+});
+
+/** Grain's definition JSON plus the env values typed in this form. Headers and
+ * the OAuth client are kept from the edited row; the form does not change them. */
+function definitionOf(draft: Draft, row: Connection | null) {
+  const name = draft.name.trim();
+  const kept = row?.transport === draft.transport ? row : null;
+  const headers =
+    kept && Object.keys(kept.headers).length ? { headers: kept.headers } : {};
+  if (draft.transport === "stdio") {
+    const envKeys = draft.env.map((item) => item.key.trim()).filter(Boolean);
+    const env = Object.fromEntries(
+      draft.env
+        .filter((item) => item.key.trim() && item.value)
+        .map((item) => [item.key.trim(), item.value]),
+    );
+    const definition = {
+      transport: "stdio",
+      name,
+      command: draft.command.trim(),
+      args: draft.args.split(/\r?\n/).filter((arg) => arg.trim()),
+      ...(draft.cwd.trim() ? { cwd: draft.cwd.trim() } : {}),
+      ...(envKeys.length ? { envKeys } : {}),
+    };
+    return { json: JSON.stringify(definition), env };
+  }
+  const definition =
+    draft.transport === "local-http"
+      ? { transport: "local-http", name, url: draft.url.trim(), ...headers }
+      : {
+          transport: "remote",
+          name,
+          url: draft.url.trim(),
+          authentication: { type: draft.authentication },
+          ...headers,
+          ...(kept?.oauthClient && draft.authentication === "oauth"
+            ? { oauthClient: kept.oauthClient }
+            : {}),
+        };
+  return { json: JSON.stringify(definition), env: {} };
+}
+
+/** Display only: the command as a person would type it. */
+const commandLine = (row: Connection) =>
+  [row.command ?? "", ...row.args]
+    .map((part) => (/\s/.test(part) ? `"${part}"` : part))
+    .join(" ");
+
+const TransportIcon = ({ transport }: { transport: string }) =>
+  transport === "stdio" ? (
+    <Terminal size={17} />
+  ) : transport === "local-http" ? (
+    <Server size={17} />
+  ) : (
+    <Globe size={17} />
+  );
+
+function statusText(row: Row): string {
+  if (row.statusError) return row.statusError;
+  const switched = row.account?.enabled
+    ? "Enabled"
+    : row.account
+      ? "Disabled"
+      : "Status unavailable";
+  if (row.transport === "stdio") {
+    const runtime = row.runtime.lastError
+      ? `Could not start: ${row.runtime.lastError.split("\n")[0]}`
+      : row.runtime.running
+        ? "Running"
+        : "Starts when the Agent needs it";
+    return `${runtime} · ${switched}`;
+  }
+  if (row.transport === "local-http") return `Runs on this PC · ${switched}`;
+  if (row.account?.connected) return switched;
+  const account =
+    row.authentication === "none"
+      ? "No account needed"
+      : row.account?.state === "needs_client_credentials" ||
+          row.account?.state === "disconnected"
+        ? "Sign in to connect your account"
+        : (row.account?.state.replace(/_/g, " ") ?? "");
+  return `${account} · ${switched}`;
+}
 
 export function McpConnections({
   query,
@@ -53,15 +199,14 @@ export function McpConnections({
   const [cancelling, setCancelling] = useState(false);
   const [editing, setEditing] = useState<Connection | null>(null);
   const [adding, setAdding] = useState(false);
-  const [jsonMode, setJsonMode] = useState(false);
-  const [name, setName] = useState("");
-  const [url, setUrl] = useState("");
-  const [authentication, setAuthentication] = useState("oauth");
-  const [headers, setHeaders] = useState<Connection["headers"]>({});
-  const [oauthClient, setOAuthClient] =
-    useState<Connection["oauthClient"]>(null);
-  const [json, setJson] = useState("");
+  const [pasting, setPasting] = useState(false);
+  const [config, setConfig] = useState("");
+  const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [removing, setRemoving] = useState<string | null>(null);
+  const [trusting, setTrusting] = useState<string | null>(null);
+  const [tests, setTests] = useState<
+    Record<string, { ok: boolean; text: string }>
+  >({});
   const live = useRef(false);
   const request = useRef(0);
   const active = useRef(false);
@@ -69,19 +214,29 @@ export function McpConnections({
   const cancelActive = useRef(false);
   const addButton = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef<HTMLButtonElement | null>(null);
-  const confirmRemoval = useRef<HTMLButtonElement | null>(null);
+  const confirmButton = useRef<HTMLButtonElement | null>(null);
+
+  const patch = (change: Partial<Draft>) =>
+    setDraft((current) => ({ ...current, ...change }));
+  const patchEnv = (index: number, change: Partial<EnvRow>) =>
+    setDraft((current) => ({
+      ...current,
+      env: current.env.map((item, at) =>
+        at === index ? { ...item, ...change } : item,
+      ),
+    }));
 
   useEffect(() => {
-    if (removing) confirmRemoval.current?.focus();
-  }, [removing]);
+    if (removing || trusting) confirmButton.current?.focus();
+  }, [removing, trusting]);
 
   useEffect(() => {
-    if (!adding && !removing && !busy && returnFocus.current) {
+    if (!adding && !removing && !trusting && !busy && returnFocus.current) {
       const target = returnFocus.current;
       returnFocus.current = null;
       (target.isConnected ? target : addButton.current)?.focus();
     }
-  }, [adding, removing, busy]);
+  }, [adding, removing, trusting, busy]);
 
   const refresh = useCallback(async () => {
     const serial = ++request.current;
@@ -165,51 +320,55 @@ export function McpConnections({
     }
   };
 
+  const setEnabled = (row: Connection, enabled: boolean) =>
+    void run(row.id, async () => {
+      unwrapResult(
+        await commands.mcpConnectionSetEnabled(...owner(row), enabled),
+      );
+      if (live.current) setTrusting(null);
+    });
+
+  const test = (row: Connection) =>
+    void run(row.id, async () => {
+      let result: { ok: boolean; text: string };
+      try {
+        const count = unwrapResult(
+          await commands.mcpConnectionTest(...owner(row)),
+        );
+        result = {
+          ok: true,
+          text: `Works · ${count} tool${count === 1 ? "" : "s"}`,
+        };
+      } catch (reason) {
+        result = { ok: false, text: String(reason) };
+      }
+      if (live.current)
+        setTests((current) => ({ ...current, [row.id]: result }));
+    });
+
   const openForm = (row: Connection | null, trigger: HTMLButtonElement) => {
     returnFocus.current = trigger;
     setEditing(row);
     setAdding(true);
-    setJsonMode(false);
-    setName(row?.name ?? "");
-    setUrl(row?.url ?? "");
-    setAuthentication(row?.authentication ?? "oauth");
-    setHeaders(row?.headers ?? {});
-    setOAuthClient(row?.oauthClient ?? null);
-    setJson(
-      JSON.stringify(
-        {
-          name: row?.name ?? "",
-          url: row?.url ?? "",
-          authentication: { type: row?.authentication ?? "oauth" },
-          ...(Object.keys(row?.headers ?? {}).length
-            ? { headers: row?.headers }
-            : {}),
-          ...(row?.oauthClient ? { oauthClient: row.oauthClient } : {}),
-        },
-        null,
-        2,
-      ),
-    );
+    setPasting(false);
+    setConfig("");
+    setDraft(row ? draftFrom(row) : emptyDraft());
     setError(null);
   };
 
   const save = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const definitionJson = jsonMode
-      ? json
-      : JSON.stringify({
-          name,
-          url,
-          authentication: { type: authentication },
-          ...(Object.keys(headers).length ? { headers } : {}),
-          ...(oauthClient ? { oauthClient } : {}),
-        });
     void run("form", async () => {
-      unwrapResult(
-        await (editing
-          ? commands.mcpConnectionReplace(...owner(editing), definitionJson)
-          : commands.mcpConnectionImport(definitionJson)),
-      );
+      if (pasting) {
+        unwrapResult(await commands.mcpConnectionImportBundle(config));
+      } else {
+        const { json, env } = definitionOf(draft, editing);
+        unwrapResult(
+          await (editing
+            ? commands.mcpConnectionReplace(...owner(editing), json, env)
+            : commands.mcpConnectionImport(json, env)),
+        );
+      }
       if (live.current) setAdding(false);
     });
   };
@@ -233,8 +392,13 @@ export function McpConnections({
   };
 
   const matching = rows.filter((row) =>
-    `${row.name} ${row.url}`.toLowerCase().includes(query.toLowerCase().trim()),
+    `${row.name} ${row.url} ${row.command ?? ""}`
+      .toLowerCase()
+      .includes(query.toLowerCase().trim()),
   );
+  const kind = TRANSPORTS.find((item) => item.value === draft.transport);
+  const disabled = busy !== null;
+
   return (
     <>
       <div className="extensions-head">
@@ -246,7 +410,7 @@ export function McpConnections({
               ref={addButton}
               type="button"
               className="button"
-              disabled={busy !== null || adding}
+              disabled={disabled || adding}
               onClick={(event) => openForm(null, event.currentTarget)}
             >
               <Plus size={15} aria-hidden="true" />
@@ -267,154 +431,231 @@ export function McpConnections({
           onSubmit={save}
           aria-label={editing ? "Edit MCP connection" : "Add an MCP connection"}
         >
-          <h3>{editing ? `Edit ${editing.name}` : "Add an MCP connection"}</h3>
-          <label className="mcp-json-choice">
-            <input
-              type="checkbox"
-              checked={jsonMode}
-              disabled={busy !== null}
-              onChange={(event) => {
-                if (event.target.checked)
-                  setJson(
-                    JSON.stringify(
-                      {
-                        name,
-                        url,
-                        authentication: { type: authentication },
-                        ...(Object.keys(headers).length ? { headers } : {}),
-                        ...(oauthClient ? { oauthClient } : {}),
-                      },
-                      null,
-                      2,
-                    ),
-                  );
-                else {
-                  try {
-                    const value = JSON.parse(json);
-                    if (
-                      !value ||
-                      Object.keys(value)
-                        .filter(
-                          (key) => !["headers", "oauthClient"].includes(key),
-                        )
-                        .sort()
-                        .join() !== "authentication,name,url" ||
-                      typeof value.name !== "string" ||
-                      typeof value.url !== "string" ||
-                      !value.authentication ||
-                      Object.keys(value.authentication).join() !== "type" ||
-                      !["oauth", "none"].includes(value.authentication.type) ||
-                      (value.headers !== undefined &&
-                        (!value.headers ||
-                          typeof value.headers !== "object" ||
-                          Array.isArray(value.headers) ||
-                          Object.values(value.headers).some(
-                            (item) => typeof item !== "string",
-                          ))) ||
-                      (value.oauthClient != null &&
-                        (Object.keys(value.oauthClient).sort().join() !==
-                          "clientId,issuer" ||
-                          typeof value.oauthClient.clientId !== "string" ||
-                          typeof value.oauthClient.issuer !== "string"))
-                    )
-                      throw new Error(
-                        "Use name, url and authentication.type before switching to the form.",
-                      );
-                    setName(value.name);
-                    setUrl(value.url);
-                    setAuthentication(value.authentication.type);
-                    setHeaders(value.headers ?? {});
-                    setOAuthClient(value.oauthClient ?? null);
-                  } catch (reason) {
-                    setError(String(reason));
-                    return;
-                  }
-                }
-                setError(null);
-                setJsonMode(event.target.checked);
-              }}
-            />{" "}
-            Enter JSON instead
-          </label>
-          {jsonMode ? (
+          <div className="mcp-form-heading">
+            <h3>
+              {editing ? `Edit ${editing.name}` : "Add an MCP connection"}
+            </h3>
+            {!editing && (
+              <button
+                type="button"
+                className="button ghost"
+                disabled={disabled}
+                onClick={() => {
+                  setPasting(!pasting);
+                  setError(null);
+                }}
+              >
+                {pasting ? "Fill in a form instead" : "Paste a config instead"}
+              </button>
+            )}
+          </div>
+          {pasting ? (
             <label>
-              Connection JSON
+              Config from Claude Desktop, Cursor or VS Code
               <textarea
                 required
-                value={json}
-                maxLength={8192}
+                autoFocus
+                rows={9}
+                maxLength={65536}
                 spellCheck={false}
-                disabled={busy !== null}
-                onChange={(event) => setJson(event.target.value)}
-                rows={7}
+                placeholder={CONFIG_EXAMPLE}
+                value={config}
+                disabled={disabled}
+                onChange={(event) => setConfig(event.target.value)}
               />
               <small>
-                Use name, url and authentication.type (oauth or none). Optional
-                headers and oauthClient are public provider configuration;
-                credentials are entered separately.
+                Paste the whole "mcpServers" block. Every server in it is added,
+                switched off. Values under "env" go to the system vault.
               </small>
             </label>
           ) : (
             <>
               <label>
+                Type
+                <select
+                  value={draft.transport}
+                  disabled={disabled}
+                  onChange={(event) =>
+                    patch({ transport: event.target.value as Transport })
+                  }
+                >
+                  {TRANSPORTS.map((item) => (
+                    <option key={item.value} value={item.value}>
+                      {item.label}
+                    </option>
+                  ))}
+                </select>
+                <small>{kind?.hint}</small>
+              </label>
+              <label>
                 Name
                 <input
                   required
-                  value={name}
+                  value={draft.name}
                   placeholder="e.g. Team tools"
                   maxLength={120}
                   autoFocus
-                  disabled={busy !== null}
-                  onChange={(event) => setName(event.target.value)}
+                  disabled={disabled}
+                  onChange={(event) => patch({ name: event.target.value })}
                 />
               </label>
-              <label>
-                MCP server URL
-                <input
-                  required
-                  type="url"
-                  pattern="https://.*"
-                  value={url}
-                  placeholder="https://example.com/mcp"
-                  disabled={busy !== null}
-                  onChange={(event) => setUrl(event.target.value)}
-                />
-                <small>Remote HTTPS servers using Streamable HTTP.</small>
-              </label>
-              <label>
-                Authentication
-                <select
-                  value={authentication}
-                  disabled={busy !== null}
-                  onChange={(event) => {
-                    setAuthentication(event.target.value);
-                    if (event.target.value === "none") setOAuthClient(null);
-                  }}
-                >
-                  <option value="oauth">Browser sign-in (OAuth)</option>
-                  <option value="none">No authentication</option>
-                </select>
-              </label>
+              {draft.transport === "stdio" ? (
+                <>
+                  <label>
+                    Command
+                    <input
+                      required
+                      value={draft.command}
+                      placeholder="npx"
+                      spellCheck={false}
+                      disabled={disabled}
+                      onChange={(event) =>
+                        patch({ command: event.target.value })
+                      }
+                    />
+                  </label>
+                  <label>
+                    Arguments
+                    <textarea
+                      rows={3}
+                      value={draft.args}
+                      placeholder={"-y\n@modelcontextprotocol/server-memory"}
+                      spellCheck={false}
+                      disabled={disabled}
+                      onChange={(event) => patch({ args: event.target.value })}
+                    />
+                    <small>One per line.</small>
+                  </label>
+                  <label>
+                    Working folder (optional)
+                    <input
+                      value={draft.cwd}
+                      placeholder="C:\Projects\tools"
+                      spellCheck={false}
+                      disabled={disabled}
+                      onChange={(event) => patch({ cwd: event.target.value })}
+                    />
+                  </label>
+                  <fieldset className="mcp-env" disabled={disabled}>
+                    <legend>Environment variables</legend>
+                    {draft.env.map((item, index) => (
+                      <div className="mcp-env-row" key={index}>
+                        <input
+                          aria-label="Variable name"
+                          value={item.key}
+                          placeholder="API_KEY"
+                          spellCheck={false}
+                          readOnly={item.stored}
+                          onChange={(event) =>
+                            patchEnv(index, { key: event.target.value })
+                          }
+                        />
+                        <input
+                          aria-label={`Value for ${item.key || "variable"}`}
+                          type="password"
+                          autoComplete="new-password"
+                          value={item.value}
+                          placeholder={
+                            item.stored
+                              ? "Saved · leave blank to keep"
+                              : "Value"
+                          }
+                          onChange={(event) =>
+                            patchEnv(index, { value: event.target.value })
+                          }
+                        />
+                        <button
+                          type="button"
+                          className="button ghost"
+                          aria-label={`Remove ${item.key || "variable"}`}
+                          onClick={() =>
+                            patch({
+                              env: draft.env.filter((_, at) => at !== index),
+                            })
+                          }
+                        >
+                          <X size={14} aria-hidden="true" />
+                        </button>
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      className="button ghost"
+                      onClick={() =>
+                        patch({
+                          env: [
+                            ...draft.env,
+                            { key: "", value: "", stored: false },
+                          ],
+                        })
+                      }
+                    >
+                      Add variable
+                    </button>
+                    <small>Values are kept in the system vault.</small>
+                  </fieldset>
+                </>
+              ) : (
+                <>
+                  <label>
+                    MCP server URL
+                    <input
+                      required
+                      type="url"
+                      pattern={
+                        draft.transport === "remote" ? "https://.*" : undefined
+                      }
+                      value={draft.url}
+                      placeholder={
+                        draft.transport === "remote"
+                          ? "https://example.com/mcp"
+                          : "http://127.0.0.1:8931/mcp"
+                      }
+                      disabled={disabled}
+                      onChange={(event) => patch({ url: event.target.value })}
+                    />
+                  </label>
+                  {draft.transport === "remote" && (
+                    <label>
+                      Authentication
+                      <select
+                        value={draft.authentication}
+                        disabled={disabled}
+                        onChange={(event) =>
+                          patch({ authentication: event.target.value })
+                        }
+                      >
+                        <option value="oauth">Browser sign-in (OAuth)</option>
+                        <option value="none">No authentication</option>
+                      </select>
+                    </label>
+                  )}
+                </>
+              )}
             </>
           )}
           {editing && (
             <p>
-              Changing the server URL or authentication signs out the old
-              connection and disables it.
+              Changing the command, server URL or authentication clears the old
+              connection's saved account and switches it off.
             </p>
           )}
           <div className="mcp-connection-actions">
             <button
               className="button primary"
               type="submit"
-              disabled={busy !== null}
+              disabled={disabled}
             >
-              {busy === "form" ? "Saving..." : "Save connection"}
+              {busy === "form"
+                ? "Saving..."
+                : pasting
+                  ? "Add servers"
+                  : "Save connection"}
             </button>
             <button
               className="button ghost"
               type="button"
-              disabled={busy !== null}
+              disabled={disabled}
               onClick={() => setAdding(false)}
             >
               Cancel
@@ -434,7 +675,7 @@ export function McpConnections({
                 <button
                   className="button ghost"
                   type="button"
-                  disabled={busy !== null || loading}
+                  disabled={disabled || loading}
                   onClick={() => void run("refresh", async () => {})}
                 >
                   Refresh
@@ -450,241 +691,281 @@ export function McpConnections({
                   : "Add your first MCP to make its tools available to the Agent."}
               </p>
             ) : (
-              matching.map((row) => (
-                <article
-                  className="mcp-connection-row mcp-custom-row"
-                  key={row.id}
-                >
-                  <div className="mcp-connection-copy">
-                    <div className="mcp-custom-heading">
-                      <span className="mcp-preset-icon" aria-hidden="true">
-                        <Box size={17} />
-                      </span>
-                      <h3>{row.name}</h3>
-                    </div>
-                    <p className="mcp-connection-url">{row.url}</p>
-                    {(row.statusError || !row.account?.connected) && (
-                      <p>
-                        {row.statusError ??
-                          (row.authentication === "none"
-                            ? "No account needed"
-                            : row.account?.state ===
-                                  "needs_client_credentials" ||
-                                row.account?.state === "disconnected"
-                              ? "Sign in to connect your account"
-                              : row.account?.state.replace(/_/g, " "))}{" "}
-                        &middot;{" "}
-                        {row.account?.enabled
-                          ? "Enabled"
-                          : row.account
-                            ? "Disabled"
-                            : "Status unavailable"}
+              matching.map((row) => {
+                const oauth =
+                  row.transport === "remote" && row.authentication === "oauth";
+                const ready = !oauth || Boolean(row.account?.connected);
+                const result = tests[row.id];
+                return (
+                  <article
+                    className="mcp-connection-row mcp-custom-row"
+                    key={row.id}
+                  >
+                    <div className="mcp-connection-copy">
+                      <div className="mcp-custom-heading">
+                        <span className="mcp-preset-icon" aria-hidden="true">
+                          <TransportIcon transport={row.transport} />
+                        </span>
+                        <h3>{row.name}</h3>
+                      </div>
+                      <p className="mcp-connection-url">
+                        {row.transport === "stdio" ? (
+                          <code>{commandLine(row)}</code>
+                        ) : (
+                          row.url
+                        )}
                       </p>
-                    )}
-                  </div>
-                  <div className="mcp-connection-actions">
-                    {connecting === row.id ? (
-                      <button
-                        className="button"
-                        type="button"
-                        disabled={cancelling}
-                        onClick={() => void cancel(row)}
-                      >
-                        {cancelling ? "Cancelling..." : "Cancel sign-in"}
-                      </button>
-                    ) : (
-                      <>
-                        {row.authentication === "oauth" &&
-                          !row.account?.connected && (
-                            <button
-                              className="button primary"
-                              type="button"
-                              disabled={busy !== null}
-                              onClick={() => connect(row)}
-                            >
-                              Connect
-                            </button>
-                          )}
-                        {row.account &&
-                          (row.authentication === "none" ||
-                            row.account.connected) && (
+                      <p>{statusText(row)}</p>
+                      {result && (
+                        <p
+                          className={result.ok ? undefined : "mcp-test-error"}
+                          role="status"
+                        >
+                          {result.text}
+                        </p>
+                      )}
+                    </div>
+                    <div className="mcp-connection-actions">
+                      {connecting === row.id ? (
+                        <button
+                          className="button"
+                          type="button"
+                          disabled={cancelling}
+                          onClick={() => void cancel(row)}
+                        >
+                          {cancelling ? "Cancelling..." : "Cancel sign-in"}
+                        </button>
+                      ) : ready ? (
+                        <>
+                          <button
+                            className="button ghost"
+                            type="button"
+                            disabled={disabled}
+                            onClick={() => test(row)}
+                          >
+                            {busy === row.id ? "Working..." : "Test"}
+                          </button>
+                          {row.account && (
                             <button
                               className="button"
                               type="button"
-                              disabled={busy !== null}
-                              onClick={() =>
-                                void run(row.id, () =>
-                                  commands
-                                    .mcpConnectionSetEnabled(
-                                      ...owner(row),
-                                      !row.account?.enabled,
-                                    )
-                                    .then(unwrapResult),
-                                )
-                              }
+                              disabled={disabled}
+                              onClick={(event) => {
+                                if (
+                                  row.transport === "stdio" &&
+                                  !row.account?.enabled
+                                ) {
+                                  returnFocus.current = event.currentTarget;
+                                  setTrusting(row.id);
+                                } else {
+                                  setEnabled(row, !row.account?.enabled);
+                                }
+                              }}
                             >
                               {row.account.enabled ? "Disable" : "Enable"}
                             </button>
                           )}
-                      </>
-                    )}
-                  </div>
-                  <details className="mcp-preset-settings mcp-custom-settings">
-                    <summary>Manage connection</summary>
-                    <div className="mcp-connection-actions">
-                      {row.account?.connected && (
+                        </>
+                      ) : (
                         <button
-                          className="button ghost"
+                          className="button primary"
                           type="button"
-                          disabled={busy !== null}
+                          disabled={disabled}
                           onClick={() => connect(row)}
                         >
-                          Sign in again
+                          Connect
                         </button>
                       )}
-                      {row.account?.connected && (
-                        <button
-                          className="button ghost"
-                          type="button"
-                          disabled={busy !== null}
-                          onClick={() =>
-                            void run(row.id, () =>
-                              commands
-                                .mcpConnectionDisconnect(...owner(row))
-                                .then(unwrapResult),
-                            )
-                          }
-                        >
-                          Sign out
-                        </button>
-                      )}
-                      <button
-                        className="button ghost"
-                        type="button"
-                        disabled={busy !== null}
-                        onClick={(event) => openForm(row, event.currentTarget)}
-                      >
-                        Edit
-                      </button>
-                      <button
-                        className="button ghost"
-                        type="button"
-                        disabled={busy !== null}
-                        onClick={(event) => {
-                          returnFocus.current = event.currentTarget;
-                          setRemoving(row.id);
-                        }}
-                      >
-                        Remove
-                      </button>
                     </div>
-                    {removing === row.id && (
+                    {trusting === row.id && (
                       <div className="mcp-connection-confirm">
                         <p>
-                          Remove {row.name}? Its tools will be disabled and its
-                          saved account cleared.
+                          Let Grain run <code>{commandLine(row)}</code> on this
+                          PC? It starts only when the Agent uses its tools and
+                          stops after a few idle minutes.
                         </p>
                         <div className="mcp-connection-actions">
                           <button
-                            ref={confirmRemoval}
+                            ref={confirmButton}
                             type="button"
-                            className="button danger"
-                            disabled={busy !== null}
-                            onClick={() =>
-                              void run(row.id, async () => {
-                                unwrapResult(
-                                  await commands.mcpConnectionRemove(
-                                    ...owner(row),
-                                  ),
-                                );
-                                if (live.current) setRemoving(null);
-                              })
-                            }
+                            className="button primary"
+                            disabled={disabled}
+                            onClick={() => setEnabled(row, true)}
                           >
-                            Remove connection
+                            Allow and enable
                           </button>
                           <button
                             type="button"
                             className="button ghost"
-                            disabled={busy !== null}
-                            onClick={() => setRemoving(null)}
+                            disabled={disabled}
+                            onClick={() => setTrusting(null)}
                           >
-                            Keep connection
+                            Cancel
                           </button>
                         </div>
                       </div>
                     )}
-                    {row.authentication === "oauth" && (
-                      <details className="mcp-client-settings">
-                        <summary>
-                          OAuth app credentials{" "}
-                          {row.account?.client_id_configured
-                            ? "(configured)"
-                            : "(optional)"}
-                        </summary>
-                        <p>
-                          Only needed if this server requires your own OAuth
-                          app. Secrets go to the system vault.
-                        </p>
-                        <p className="mcp-connection-url">
-                          Register redirect URI:{" "}
-                          <code>http://127.0.0.1:31938/mcp/oauth/callback</code>
-                        </p>
-                        <form
-                          className="mcp-connection-form"
-                          onSubmit={(event) => saveClient(event, row)}
+                    <details className="mcp-preset-settings mcp-custom-settings">
+                      <summary>Manage connection</summary>
+                      <div className="mcp-connection-actions">
+                        {row.account?.connected && (
+                          <button
+                            className="button ghost"
+                            type="button"
+                            disabled={disabled}
+                            onClick={() => connect(row)}
+                          >
+                            Sign in again
+                          </button>
+                        )}
+                        {row.account?.connected && (
+                          <button
+                            className="button ghost"
+                            type="button"
+                            disabled={disabled}
+                            onClick={() =>
+                              void run(row.id, () =>
+                                commands
+                                  .mcpConnectionDisconnect(...owner(row))
+                                  .then(unwrapResult),
+                              )
+                            }
+                          >
+                            Sign out
+                          </button>
+                        )}
+                        <button
+                          className="button ghost"
+                          type="button"
+                          disabled={disabled}
+                          onClick={(event) =>
+                            openForm(row, event.currentTarget)
+                          }
                         >
-                          <label>
-                            Client ID
-                            <input
-                              name="clientId"
-                              required
-                              autoComplete="off"
-                              disabled={busy !== null}
-                            />
-                          </label>
-                          <label>
-                            Client secret (if required)
-                            <input
-                              name="clientSecret"
-                              type="password"
-                              autoComplete="new-password"
-                              disabled={busy !== null}
-                            />
-                          </label>
+                          Edit
+                        </button>
+                        <button
+                          className="button ghost"
+                          type="button"
+                          disabled={disabled}
+                          onClick={(event) => {
+                            returnFocus.current = event.currentTarget;
+                            setRemoving(row.id);
+                          }}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                      {removing === row.id && (
+                        <div className="mcp-connection-confirm">
+                          <p>
+                            Remove {row.name}? Its tools will be disabled and
+                            its saved account or values cleared.
+                          </p>
                           <div className="mcp-connection-actions">
                             <button
-                              className="button"
-                              type="submit"
-                              disabled={busy !== null}
+                              ref={confirmButton}
+                              type="button"
+                              className="button danger"
+                              disabled={disabled}
+                              onClick={() =>
+                                void run(row.id, async () => {
+                                  unwrapResult(
+                                    await commands.mcpConnectionRemove(
+                                      ...owner(row),
+                                    ),
+                                  );
+                                  if (live.current) setRemoving(null);
+                                })
+                              }
                             >
-                              Save app credentials
+                              Remove connection
                             </button>
-                            {row.account?.client_id_configured && (
-                              <button
-                                className="button ghost"
-                                type="button"
-                                disabled={busy !== null}
-                                onClick={() =>
-                                  void run(row.id, () =>
-                                    commands
-                                      .mcpConnectionClearClientCredentials(
-                                        ...owner(row),
-                                      )
-                                      .then(unwrapResult),
-                                  )
-                                }
-                              >
-                                Reset app credentials
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              className="button ghost"
+                              disabled={disabled}
+                              onClick={() => setRemoving(null)}
+                            >
+                              Keep connection
+                            </button>
                           </div>
-                        </form>
-                      </details>
-                    )}
-                  </details>
-                </article>
-              ))
+                        </div>
+                      )}
+                      {oauth && (
+                        <details className="mcp-client-settings">
+                          <summary>
+                            OAuth app credentials{" "}
+                            {row.account?.client_id_configured
+                              ? "(configured)"
+                              : "(optional)"}
+                          </summary>
+                          <p>
+                            Only needed if this server requires your own OAuth
+                            app. Secrets go to the system vault.
+                          </p>
+                          <p className="mcp-connection-url">
+                            Register redirect URI:{" "}
+                            <code>
+                              http://127.0.0.1:31938/mcp/oauth/callback
+                            </code>
+                          </p>
+                          <form
+                            className="mcp-connection-form"
+                            onSubmit={(event) => saveClient(event, row)}
+                          >
+                            <label>
+                              Client ID
+                              <input
+                                name="clientId"
+                                required
+                                autoComplete="off"
+                                disabled={disabled}
+                              />
+                            </label>
+                            <label>
+                              Client secret (if required)
+                              <input
+                                name="clientSecret"
+                                type="password"
+                                autoComplete="new-password"
+                                disabled={disabled}
+                              />
+                            </label>
+                            <div className="mcp-connection-actions">
+                              <button
+                                className="button"
+                                type="submit"
+                                disabled={disabled}
+                              >
+                                Save app credentials
+                              </button>
+                              {row.account?.client_id_configured && (
+                                <button
+                                  className="button ghost"
+                                  type="button"
+                                  disabled={disabled}
+                                  onClick={() =>
+                                    void run(row.id, () =>
+                                      commands
+                                        .mcpConnectionClearClientCredentials(
+                                          ...owner(row),
+                                        )
+                                        .then(unwrapResult),
+                                    )
+                                  }
+                                >
+                                  Reset app credentials
+                                </button>
+                              )}
+                            </div>
+                          </form>
+                        </details>
+                      )}
+                    </details>
+                  </article>
+                );
+              })
             )}
           </section>
         ),

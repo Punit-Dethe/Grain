@@ -1039,17 +1039,48 @@ async mcpConnectionsList() : Promise<Result<ConnectionView[], string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async mcpConnectionImport(definitionJson: string) : Promise<Result<ConnectionView, string>> {
+/**
+ * Adds one connection in Grain's own format. `env` carries a local command's
+ * values, which go to the OS vault, never to the registry file.
+ */
+async mcpConnectionImport(definitionJson: string, env: Partial<{ [key in string]: string }>) : Promise<Result<ConnectionView, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("mcp_connection_import", { definitionJson }) };
+    return { status: "ok", data: await TAURI_INVOKE("mcp_connection_import", { definitionJson, env }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async mcpConnectionReplace(id: string, expectedRevision: string, definitionJson: string) : Promise<Result<ConnectionView, string>> {
+/**
+ * Adds every server from a pasted Claude Desktop, Cursor or VS Code config.
+ */
+async mcpConnectionImportBundle(configJson: string) : Promise<Result<ConnectionView[], string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("mcp_connection_replace", { id, expectedRevision, definitionJson }) };
+    return { status: "ok", data: await TAURI_INVOKE("mcp_connection_import_bundle", { configJson }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Discovers the connection's tools now and returns how many it offers. Works
+ * before the connection is switched on, so a server can be checked first.
+ */
+async mcpConnectionTest(id: string, expectedRevision: string) : Promise<Result<number, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("mcp_connection_test", { id, expectedRevision }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Edits one connection. For a local command, `env` holds only the values the
+ * user typed; stored values for names that remain are kept.
+ */
+async mcpConnectionReplace(id: string, expectedRevision: string, definitionJson: string, env: Partial<{ [key in string]: string }>) : Promise<Result<ConnectionView, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("mcp_connection_replace", { id, expectedRevision, definitionJson, env }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1231,6 +1262,10 @@ async runKeyboardDiagnostic(durationSecs: number | null) : Promise<Result<Keyboa
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * [GRAIN] Async: the main window may need building, and building a window
+ * inside a sync command deadlocks on Windows.
+ */
 async showMainWindowCommand() : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("show_main_window_command") };
@@ -1475,7 +1510,8 @@ async agentNotchSetMode(mode: AgentNotchMode) : Promise<Result<null, string>> {
 },
 /**
  * Open a link from an Agent reply: a Grain meeting link in Grain, a web link
- * in the default browser.
+ * in the default browser. Async: a meeting link may build the main window,
+ * and building a window inside a sync command deadlocks on Windows.
  */
 async agentOpenLink(url: string) : Promise<Result<null, string>> {
     try {
@@ -2780,10 +2816,18 @@ connected_account_id: string | null;
  */
 enabled: boolean }
 /**
- * Host UI projection, deliberately omitting vault/account IDs and numeric u64
- * revisions (JavaScript numbers cannot represent all supported revisions).
+ * Host UI projection, deliberately omitting vault/account IDs, env values and
+ * numeric u64 revisions (JavaScript numbers cannot represent all revisions).
  */
-export type ConnectionView = { id: string; revision: string; name: string; url: string; authentication: string; headers: Partial<{ [key in string]: string }>; oauthClient: McpPublicOAuthClient | null; state: string }
+export type ConnectionView = { id: string; revision: string; 
+/**
+ * `remote`, `local-http` or `stdio`.
+ */
+transport: string; name: string; url: string; authentication: string; headers: Partial<{ [key in string]: string }>; oauthClient: McpPublicOAuthClient | null; command: string | null; args: string[]; cwd: string | null; 
+/**
+ * Names of the env values held in the vault; the values never leave Rust.
+ */
+envKeys: string[]; runtime: LocalMcpRuntime; state: string }
 /**
  * [GRAIN] One context-awareness profile, as the settings UI needs it.
  * 
@@ -3028,6 +3072,14 @@ export type LanguageStatus =
  * Auto can't work here; `language` is used instead.
  */
 { kind: "auto_unavailable"; language: string; reason: AutoUnavailableReason }
+/**
+ * What the Extensions page shows for a local command connection.
+ */
+export type LocalMcpRuntime = { running: boolean; 
+/**
+ * Why the last start failed, with the server's last stderr lines.
+ */
+lastError: string | null }
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error"
 /**
  * A route is waiting: call `take_main_window_route`.

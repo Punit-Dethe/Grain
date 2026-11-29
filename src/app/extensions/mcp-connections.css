@@ -121,6 +121,41 @@
 .mcp-client-settings summary {
   cursor: pointer;
 }
+.mcp-form-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.mcp-env {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.mcp-env legend {
+  margin-bottom: 5px;
+  padding: 0;
+}
+.mcp-env-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto;
+  gap: 6px;
+}
+.mcp-env > .button {
+  justify-self: start;
+}
+.mcp-connections code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.mcp-test-error {
+  color: color-mix(in srgb, var(--danger) 78%, var(--text-1));
+  white-space: pre-line;
+}
 
 .extension-setting-row {
   display: flex;
