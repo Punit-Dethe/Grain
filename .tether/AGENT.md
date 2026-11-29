@@ -21,12 +21,12 @@ works offline. Without a fetch it reports what you last fetched.
 2. Read `next`. If it is `null`, you are done: report the `summary`.
 3. Act on `next.kind`:
 
-| kind        | what to do |
-|-------------|------------|
-| `run`       | Run `next.command` exactly as written. |
-| `edit`      | Run `next.packet` first and read it. Make the edits `next.why` describes, `git add` the files, then run `next.command`. |
+| kind        | what to do                                                                                                                                                                                |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run`       | Run `next.command` exactly as written.                                                                                                                                                    |
+| `edit`      | Run `next.packet` first and read it. Make the edits `next.why` describes, `git add` the files, then run `next.command`.                                                                   |
 | `decide`    | Run `next.packet` and read it. Check the fork's code yourself. Then run `next.command`, replacing every `<…>` placeholder with what you found. Pick one option where it says `<a\|b\|c>`. |
-| `ask_human` | Stop. Tell the person `next.command` and `next.why`. Do not do it yourself. |
+| `ask_human` | Stop. Tell the person `next.command` and `next.why`. Do not do it yourself.                                                                                                               |
 
 4. Go back to step 1.
 

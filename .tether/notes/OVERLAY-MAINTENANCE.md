@@ -76,7 +76,7 @@ conflict resolution.
 3. The frozen-frontend review covers upstream overlay components/CSS as problem
    reports. Record the failure mode, applicability, actual owned destination and
    verification with `tether decide <sha> --review <area> --problem ... --dest ...
-   --evidence ...`. Keep UI files Grain-owned.
+--evidence ...`. Keep UI files Grain-owned.
 4. Use `ported` for adopted behavior, `not-applicable` for excluded behavior or
    an already-covered bug class, and `deferred` for intentionally pending work.
    A deferred outcome is accepted only while the full commit SHA has a queue

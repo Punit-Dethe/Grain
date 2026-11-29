@@ -7,14 +7,14 @@ notes on Grain contracts a sync must respect.
 
 Start with [`../AGENT.md`](../AGENT.md) (the loop) and `tether status`.
 
-| Note                                                 | Read it when upstream changes                                    |
-| ---------------------------------------------------- | ---------------------------------------------------------------- |
-| [DEVIATIONS.md](DEVIATIONS.md)                       | anything: what Grain does differently on purpose                 |
-| [OVERLAY-MAINTENANCE.md](OVERLAY-MAINTENANCE.md)     | recording windows, microphone readiness, capture, pill settings  |
-| [LLM-FALLBACK.md](LLM-FALLBACK.md)                   | the LLM client or post-processing transport                      |
-| [LOCAL-TRANSCRIPTION.md](LOCAL-TRANSCRIPTION.md)     | transcription engines or model loading                           |
-| [DICTATION-CONVERGENCE.md](DICTATION-CONVERGENCE.md) | dictation flow or the model catalogue                            |
-| [AGENT-TEXT-CONTEXT.md](AGENT-TEXT-CONTEXT.md)       | settings that touch text context                                 |
+| Note                                                 | Read it when upstream changes                                     |
+| ---------------------------------------------------- | ----------------------------------------------------------------- |
+| [DEVIATIONS.md](DEVIATIONS.md)                       | anything: what Grain does differently on purpose                  |
+| [OVERLAY-MAINTENANCE.md](OVERLAY-MAINTENANCE.md)     | recording windows, microphone readiness, capture, pill settings   |
+| [LLM-FALLBACK.md](LLM-FALLBACK.md)                   | the LLM client or post-processing transport                       |
+| [LOCAL-TRANSCRIPTION.md](LOCAL-TRANSCRIPTION.md)     | transcription engines or model loading                            |
+| [DICTATION-CONVERGENCE.md](DICTATION-CONVERGENCE.md) | dictation flow or the model catalogue                             |
+| [AGENT-TEXT-CONTEXT.md](AGENT-TEXT-CONTEXT.md)       | settings that touch text context                                  |
 | [DEFERRED-PORTS.md](DEFERRED-PORTS.md)               | the queue of reviewed Handy fixes not ported yet (`[port_audit]`) |
 
 Install tether once:
