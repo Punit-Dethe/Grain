@@ -283,6 +283,12 @@ html[data-window="agent-panel"] body {
     transform var(--notch-grow) var(--notch-ease);
 }
 
+/* "Listening…" uses the OS UI font, the same face the native Slint notch
+   draws with, so the two listening notches read identically. */
+.agent-notch-status {
+  font-family: system-ui, "Segoe UI", sans-serif;
+}
+
 .agent-notch-brand {
   color: var(--agc-muted);
   opacity: 0;
