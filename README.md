@@ -10,6 +10,10 @@
   </p>
 </div>
 
+<p align="center">
+  <img src="docs/images/grain-overview.png" alt="Grain's Overview page: dictation, Agent and Prompt Record shortcuts above a list of recent transcriptions" width="900" />
+</p>
+
 ---
 
 Grain lets you talk instead of type, anywhere on your computer.
