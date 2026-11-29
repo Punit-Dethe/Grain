@@ -239,6 +239,13 @@ struct LayeredWindowAdapter {
     tracking_mouse: Cell<bool>,
     surface: RefCell<Option<DibSurface>>,
     ssaa_buf: RefCell<Vec<BgraPixel>>,
+    /// The renderer reuses last frame's pixels and repaints only dirty rects;
+    /// set whenever those pixels are gone (new buffer, resize, rescale) so the
+    /// next frame repaints everything once.
+    full_repaint: Cell<bool>,
+    /// Window position last handed to UpdateLayeredWindow; a frame with no
+    /// dirty pixels still presents when a pending move rides on it.
+    presented_pos: Cell<Option<PhysicalPosition>>,
 }
 
 thread_local! {
@@ -253,13 +260,20 @@ fn ssaa_for_scale(scale: f32) -> u32 {
     }
 }
 
-/// Box-filter 2x2 premultiplied BGRA supersampled buffer down to 1x output DIB.
-fn downsample_2x(src: &[BgraPixel], src_w: usize, dst: &mut [BgraPixel], dst_w: usize, dst_h: usize) {
-    for y in 0..dst_h {
+/// Box-filter the 2x2 premultiplied BGRA supersampled buffer down into the 1x
+/// output DIB, for the output rect `x0..x1` x `y0..y1` only (partial repaint).
+fn downsample_2x(
+    src: &[BgraPixel],
+    src_w: usize,
+    dst: &mut [BgraPixel],
+    dst_w: usize,
+    (x0, y0, x1, y1): (usize, usize, usize, usize),
+) {
+    for y in y0..y1 {
         let r0 = (y * 2) * src_w;
         let r1 = r0 + src_w;
         let out_row = y * dst_w;
-        for x in 0..dst_w {
+        for x in x0..x1 {
             let sx = x * 2;
             let p00 = src[r0 + sx].0;
             let p10 = src[r0 + sx + 1].0;
@@ -294,7 +308,9 @@ impl LayeredWindowAdapter {
     fn new(hwnd: HWND) -> Rc<Self> {
         let adapter = Rc::new_cyclic(|w: &Weak<Self>| Self {
             window: Window::new(w.clone()),
-            renderer: SoftwareRenderer::new_with_repaint_buffer_type(RepaintBufferType::NewBuffer),
+            renderer: SoftwareRenderer::new_with_repaint_buffer_type(
+                RepaintBufferType::ReusedBuffer,
+            ),
             needs_redraw: Cell::new(true),
             size: Cell::new(PhysicalSize::new(266, 50)),
             hwnd,
@@ -305,6 +321,8 @@ impl LayeredWindowAdapter {
             tracking_mouse: Cell::new(false),
             surface: RefCell::new(None),
             ssaa_buf: RefCell::new(Vec::new()),
+            full_repaint: Cell::new(true),
+            presented_pos: Cell::new(None),
         });
         adapter.sync_slint_geometry();
         adapter
@@ -336,6 +354,7 @@ impl LayeredWindowAdapter {
             }
             self.sync_slint_geometry();
             self.needs_redraw.set(true);
+            self.full_repaint.set(true);
         }
     }
 
@@ -354,6 +373,7 @@ impl LayeredWindowAdapter {
         if resized {
             *surface_slot = DibSurface::new(size.width, size.height);
             self.needs_redraw.set(true);
+            self.full_repaint.set(true);
         }
         let Some(surface) = surface_slot.as_mut() else {
             return;
@@ -367,25 +387,61 @@ impl LayeredWindowAdapter {
 
         let (w, h) = (surface.width, surface.height);
         let pixels = surface.pixels_mut();
+        let ssaa = self.ssaa.get() as usize;
 
-        if self.ssaa.get() == 2 {
-            let sw = (w * 2) as usize;
-            let sh = (h * 2) as usize;
-            let mut ss = self.ssaa_buf.borrow_mut();
-            let needed = sw * sh;
+        // Partial repaint: the buffers keep last frame's pixels and Slint
+        // repaints (clearing to the transparent window background first) only
+        // what changed, e.g. the waveform bars while recording. When those
+        // pixels are gone, render one full frame.
+        let mut ss = self.ssaa_buf.borrow_mut();
+        if ssaa == 2 {
+            let needed = (w as usize * 2) * (h as usize * 2);
             if ss.len() != needed {
+                ss.clear();
                 ss.resize(needed, BgraPixel(0));
-            } else {
-                ss.fill(BgraPixel(0));
+                self.full_repaint.set(true);
             }
-            self.renderer.render(&mut ss, sw);
-            downsample_2x(&ss, sw, pixels, w as usize, h as usize);
+        }
+        let full = self.full_repaint.replace(false);
+        if full {
+            self.renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+        }
+        let region = if ssaa == 2 {
+            self.renderer.render(&mut ss, w as usize * 2)
         } else {
-            pixels.fill(BgraPixel(0));
-            self.renderer.render(pixels, w as usize);
+            self.renderer.render(pixels, w as usize)
+        };
+        if full {
+            self.renderer.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
         }
 
+        let mut dirty = false;
+        for (origin, rect) in region.iter() {
+            if rect.width == 0 || rect.height == 0 {
+                continue;
+            }
+            dirty = true;
+            if ssaa == 2 {
+                // Supersampled rect -> the 1x pixels it touches; a 2x2 block
+                // straddling the edge reads kept (still valid) neighbours.
+                let x0 = (origin.x.max(0) as usize) / 2;
+                let y0 = (origin.y.max(0) as usize) / 2;
+                let x1 = ((origin.x.max(0) as usize + rect.width as usize).div_ceil(2))
+                    .min(w as usize);
+                let y1 = ((origin.y.max(0) as usize + rect.height as usize).div_ceil(2))
+                    .min(h as usize);
+                downsample_2x(&ss, w as usize * 2, pixels, w as usize, (x0, y0, x1, y1));
+            }
+        }
+        drop(ss);
+
         let pos = self.pos.get();
+        // Nothing changed on screen (an animation that moved no pixel): skip
+        // the present unless a window move is waiting to ride on it.
+        if !full && !dirty && self.presented_pos.get() == Some(pos) {
+            return;
+        }
+        self.presented_pos.set(Some(pos));
         let dst_pt = POINT { x: pos.x, y: pos.y };
         let src_pt = POINT { x: 0, y: 0 };
         let win_size = SIZE {
@@ -474,6 +530,7 @@ impl WindowAdapter for LayeredWindowAdapter {
                     SWP_NOSIZE | SWP_NOACTIVATE,
                 );
             }
+            self.presented_pos.set(Some(phys));
         }
     }
 
@@ -506,6 +563,8 @@ impl WindowAdapter for LayeredWindowAdapter {
             *self.surface.borrow_mut() = None;
             self.ssaa_buf.borrow_mut().clear();
             self.ssaa_buf.borrow_mut().shrink_to_fit();
+            self.full_repaint.set(true);
+            self.presented_pos.set(None);
             self.tracking_mouse.set(false);
         }
         Ok(())
@@ -687,7 +746,13 @@ impl Platform for WinLayeredPlatform {
 
     fn run_event_loop(&self) -> Result<(), PlatformError> {
         loop {
-            // 1. Drain cross-thread closures posted via invoke_from_event_loop.
+            // 1. Bring Slint's animation clock up to now BEFORE running host work.
+            //    An animation starts at the clock's last tick; after an idle sleep
+            //    that tick is stale, so a host-driven change (Escape's notch close)
+            //    would begin "in the past" and finish on the next frame (a pop).
+            slint::platform::update_timers_and_animations();
+
+            // Drain cross-thread closures posted via invoke_from_event_loop.
             loop {
                 let task = self
                     .queue

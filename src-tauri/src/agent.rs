@@ -617,10 +617,8 @@ fn collapse_to_listening(app: &AppHandle) -> bool {
         return false;
     };
     state.reply_visible.store(false, Ordering::SeqCst);
-    #[cfg(windows)]
-    set_compact_notch_region(&window, true);
-    #[cfg(not(windows))]
-    let _ = &window;
+    // No compact clip here: clipping now would cut the shell's shrink off in
+    // its first frame. The panel applies it once the shell has settled.
     // Typing goes back to whatever the user was in.
     let _ = window.set_focusable(false);
     let _ = app.emit_to(PANEL_LABEL, "agent-collapse", ());
@@ -2844,7 +2842,9 @@ pub fn global_close(app: &AppHandle) {
     let dictation_live = ordinary_dictation_live(app);
     // Opened early, Escape closes the notch and the request carries on.
     let waiting = waiting_for_reply(app) && !reply_shown(app);
-    match escape_target(input_live, dictation_live, waiting) {
+    let target = escape_target(input_live, dictation_live, waiting);
+    log::debug!("[GRAIN] agent: Escape -> {target:?}");
+    match target {
         EscapeTarget::AgentInput => {
             input_cancel(app);
             return;

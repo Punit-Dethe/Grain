@@ -37,7 +37,7 @@ const HIDE_ANIM_MS: u64 = 240;
 /// handoff has zero blank gap).
 const AGENT_HIDE_ANIM_MS: u64 = 380;
 /// Hover duration before opening the full Agent chat WebView (matches grain_notch_sliver.rs).
-const AGENT_HOVER_OPEN_SECS: f32 = 0.5;
+const AGENT_HOVER_OPEN_MS: u64 = 500;
 /// 2x supersampled analytical SDF rasterization scale for the 51x26 waveform.
 const WAVE_RENDER_SCALE: u32 = 2;
 const WAVE_IMG_W: u32 = (WAVE_WIDTH as u32) * WAVE_RENDER_SCALE;
@@ -434,9 +434,10 @@ struct RuntimeState {
     agent_generation: u64,
     agent_phase: AgentNotchPhase,
     agent_sliver_phase: f32,
-    agent_hover_since: Option<Instant>,
+    agent_hovering: bool,
     agent_hover_fired: bool,
     agent_expand_timer: Timer,
+    agent_hover_timer: Timer,
     anim_timer: Timer,
     second_timer: Timer,
     hide_timer: Timer,
@@ -476,9 +477,10 @@ impl RuntimeState {
             agent_generation: 0,
             agent_phase: AgentNotchPhase::Starting,
             agent_sliver_phase: 0.0,
-            agent_hover_since: None,
+            agent_hovering: false,
             agent_hover_fired: false,
             agent_expand_timer: Timer::default(),
+            agent_hover_timer: Timer::default(),
             anim_timer: Timer::default(),
             second_timer: Timer::default(),
             hide_timer: Timer::default(),
@@ -522,16 +524,23 @@ impl RuntimeState {
         Image::from_rgba8_premultiplied(buf)
     }
 
+    /// Drop any hover-to-open in progress: the fill retracts, the timer stops.
+    fn clear_agent_hover(&mut self, ui: &OverlayWindow) {
+        self.agent_hover_timer.stop();
+        self.agent_hovering = false;
+        self.agent_hover_fired = false;
+        ui.set_agent_hovering(false);
+    }
+
     fn needs_anim_timer(&self) -> bool {
         if !self.window_visible || self.hiding {
             return false;
         }
         if self.agent_active {
-            return self.agent_hover_since.is_some()
-                || matches!(
-                    self.agent_phase,
-                    AgentNotchPhase::Working | AgentNotchPhase::Speaking
-                );
+            return matches!(
+                self.agent_phase,
+                AgentNotchPhase::Working | AgentNotchPhase::Speaking
+            );
         }
         if self.presentation.dictionary.is_some() || self.presentation.clipboard_offer.is_some() {
             return self.countdown_started.is_some() && self.countdown_total_ms > 0;
@@ -830,20 +839,9 @@ fn update_timers(ui_weak: &slint::Weak<OverlayWindow>, state_rc: &Rc<RefCell<Run
                     let dt = now.duration_since(st.last_frame).as_secs_f64().clamp(0.0, 0.1);
                     st.last_frame = now;
 
-                    // Agent notch hover-fill & retracted sliver sweep animation loop.
+                    // Agent notch: the retracted sliver's sweep (the hover fill
+                    // is a Slint animation; only its 500ms open timer is ours).
                     if st.agent_active {
-                        if let Some(since) = st.agent_hover_since {
-                            let prog =
-                                (since.elapsed().as_secs_f32() / AGENT_HOVER_OPEN_SECS).clamp(0.0, 1.0);
-                            ui.set_agent_hover_progress(prog);
-                            if prog >= 1.0 && !st.agent_hover_fired {
-                                st.agent_hover_fired = true;
-                                send_action(&OverlayAction::AgentOpen {
-                                    generation: st.agent_generation,
-                                });
-                            }
-                        }
-
                         if matches!(
                             st.agent_phase,
                             AgentNotchPhase::Working | AgentNotchPhase::Speaking
@@ -997,8 +995,7 @@ fn handle_host_message(
                 st.hide_timer.stop();
                 st.agent_expand_timer.stop();
                 st.agent_active = false;
-                st.agent_hover_since = None;
-                st.agent_hover_fired = false;
+                st.clear_agent_hover(ui);
                 st.hiding = false;
 
                 let is_new_capture = state.session_id != 0
@@ -1138,10 +1135,8 @@ fn handle_host_message(
                 let is_new_agent = !st.agent_active || st.agent_generation != generation;
                 if is_new_agent {
                     st.live_text.reset(ui, false);
-                    st.agent_hover_since = None;
-                    st.agent_hover_fired = false;
+                    st.clear_agent_hover(ui);
                     st.amplitude = 0.0;
-                    ui.set_agent_hover_progress(0.0);
                 }
                 st.agent_active = true;
                 st.agent_generation = generation;
@@ -1225,9 +1220,7 @@ fn handle_host_message(
                     return;
                 }
                 st.agent_expand_timer.stop();
-                st.agent_hover_since = None;
-                st.agent_hover_fired = false;
-                ui.set_agent_hover_progress(0.0);
+                st.clear_agent_hover(ui);
                 st.anim_timer.stop();
                 if immediate {
                     st.hide_timer.stop();
@@ -1617,28 +1610,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ui_w = ui.as_weak();
         let st_rc = state_rc.clone();
         ui.on_agent_hover_changed(move |hovered| {
-            {
-                let mut st = st_rc.borrow_mut();
-                if !st.agent_active || st.hiding {
-                    return;
-                }
-                if hovered {
-                    if st.agent_hover_since.is_none() {
-                        st.agent_hover_since = Some(Instant::now());
-                        st.agent_hover_fired = false;
-                        send_action(&OverlayAction::AgentPrewarm {
+            let Some(ui) = ui_w.upgrade() else {
+                return;
+            };
+            let mut st = st_rc.borrow_mut();
+            if !st.agent_active || st.hiding {
+                return;
+            }
+            if !hovered {
+                st.clear_agent_hover(&ui);
+                return;
+            }
+            if st.agent_hovering {
+                return;
+            }
+            st.agent_hovering = true;
+            st.agent_hover_fired = false;
+            ui.set_agent_hovering(true);
+            // Warm the chat WebView while the fill grows, so opening is instant.
+            send_action(&OverlayAction::AgentPrewarm {
+                generation: st.agent_generation,
+            });
+            // The fill is a Slint animation; this one-shot opens the chat when it is full.
+            let st_rc = st_rc.clone();
+            st.agent_hover_timer.start(
+                TimerMode::SingleShot,
+                Duration::from_millis(AGENT_HOVER_OPEN_MS),
+                move || {
+                    let mut st = st_rc.borrow_mut();
+                    if st.agent_active && st.agent_hovering && !st.hiding && !st.agent_hover_fired {
+                        st.agent_hover_fired = true;
+                        send_action(&OverlayAction::AgentOpen {
                             generation: st.agent_generation,
                         });
                     }
-                } else {
-                    st.agent_hover_since = None;
-                    st.agent_hover_fired = false;
-                    if let Some(ui) = ui_w.upgrade() {
-                        ui.set_agent_hover_progress(0.0);
-                    }
-                }
-            }
-            update_timers(&ui_w, &st_rc);
+                },
+            );
         });
     }
 

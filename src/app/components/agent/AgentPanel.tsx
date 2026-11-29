@@ -99,6 +99,8 @@ const RECALL_WIDTH = 380;
 /** The chat (and chat list) shell, in CSS px. The window is larger (room for
  * a generated view's max, NOTCH_REPLY in agent.rs) and clipped to the shell. */
 const CHAT_SIZE = { w: 600, h: 360 };
+/** The compact listening shell, in CSS px (`.agent-notch`; NOTCH_COMPACT in agent.rs). */
+const NOTCH_COMPACT = { w: 300, h: 24 };
 /** How far the user may drag the chat (AGENT_CHAT_MIN/MAX in
  * grain_commands.rs, which clamps again and keeps the size). */
 const CHAT_MIN = { w: 440, h: 260 };
@@ -243,6 +245,8 @@ export function AgentPanel() {
   const shellRef = useRef<HTMLElement>(null);
   historyRef.current = history;
   const revealedRef = useRef(false);
+  // Cancels a pending compact clip after a collapse (see `collapse`).
+  const settleCollapseRef = useRef<(() => void) | null>(null);
   const [capture, setCapture] = useState<AgentNotchStatus | null>(null);
   const generationRef = useRef<number | null>(null);
   const contextRef = useRef<string | null>(null);
@@ -277,6 +281,8 @@ export function AgentPanel() {
 
   const reveal = useCallback(() => {
     revealedRef.current = true;
+    settleCollapseRef.current?.();
+    settleCollapseRef.current = null;
     setRevealed(true);
     // Reopened after Escape shrank it to the listening notch.
     const saved = collapsedRef.current;
@@ -286,14 +292,29 @@ export function AgentPanel() {
     }
   }, []);
 
-  /** Escape shrank the open chat to the listening notch (the host already
-   * clipped it): show the compact listening state; the recording goes on. */
+  /** Escape shrank the open chat to the listening notch: show the compact
+   * listening state while the shell shrinks; the recording goes on. */
   const collapse = useCallback(() => {
     revealedRef.current = false;
     setRevealed(false);
     setGrown(false);
     setHoverOpening(false);
-    // The host holds the compact clip now; the shape effect starts over.
+    // Clip to the compact notch only once the shrink has settled (clipping
+    // first cut the animation off); a reopen meanwhile cancels it.
+    settleCollapseRef.current?.();
+    settleCollapseRef.current = whenSettled(
+      shellRef.current,
+      NOTCH_COMPACT.w,
+      NOTCH_COMPACT.h,
+      () => {
+        settleCollapseRef.current = null;
+        if (revealedRef.current) return;
+        void commands
+          .agentNotchShape({ width: NOTCH_COMPACT.w, height: NOTCH_COMPACT.h })
+          .catch(console.error);
+      },
+    );
+    // The shape effect starts over on the next reveal.
     clipRef.current = undefined;
     setCapture((current) => {
       if (!current) return current;

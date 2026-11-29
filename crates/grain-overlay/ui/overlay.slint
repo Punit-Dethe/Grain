@@ -199,7 +199,7 @@ export component OverlayWindow inherits Window {
     in property <bool> agent-autohide: false;
     in property <string> agent-label: "Listening…";
     in property <image> agent-sliver-image;
-    in property <float> agent-hover-progress: 0.0;
+    in property <bool> agent-hovering: false;
 
     // --- User actions back to Rust host --------------------------------------
     callback cancel-clicked();
@@ -700,6 +700,9 @@ export component OverlayWindow inherits Window {
                 : ((is-sliver ? 6px : min(24px, max(6px, root.height))) + 1px);
         property <length> target-r:
             is-hidden-edge ? 0px : (is-sliver ? 6px : 12px);
+        // Timing mirrors agent.css: the shell grows with --notch-grow (420ms,
+        // --notch-ease) and retracts on close with --notch-close (250ms).
+        property <bool> is-closing: root.agent-phase == "closing";
 
         width: target-w;
         height: target-h;
@@ -719,12 +722,24 @@ export component OverlayWindow inherits Window {
         opacity: (is-hidden-edge && self.height < 1.5px) ? 0.0 : 1.0;
         clip: true;
 
-        animate width { duration: 260ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-        animate height { duration: 260ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-        animate border-bottom-left-radius { duration: 260ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-        animate border-bottom-right-radius { duration: 260ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-        animate background { duration: 220ms; easing: ease; }
-        animate border-color { duration: 200ms; easing: ease; }
+        animate width, height, border-bottom-left-radius, border-bottom-right-radius {
+            duration: is-closing ? 250ms : 420ms;
+            easing: is-closing ? cubic-bezier(0.4, 0, 0.2, 1) : cubic-bezier(0.16, 1, 0.3, 1);
+        }
+        animate background, border-color {
+            duration: is-closing ? 250ms : 420ms;
+            easing: ease;
+        }
+
+        // The light-gray fade rising from the bottom edge (.agent-notch::before):
+        // sized by the shell, so it rides the edge as the notch grows.
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: @linear-gradient(0deg, #ffffff1f 0%, #ffffff00 75%);
+            opacity: is-retracted ? 0.0 : 1.0;
+            animate opacity { duration: is-closing ? 250ms : 420ms; easing: ease; }
+        }
 
         // Retracted sliver sweeping bar (warm orange-yellow working / cool blue speaking).
         Image {
@@ -734,20 +749,28 @@ export component OverlayWindow inherits Window {
             height: 2.25px;
             source: root.agent-sliver-image;
             image-fit: fill;
-            opacity: (is-working-sliver && root.agent-hover-progress < 0.01) ? 1.0 : 0.0;
-            animate opacity { duration: 150ms; easing: ease; }
+            opacity: (is-working-sliver && !is-closing) ? 1.0 : 0.0;
+            animate opacity { duration: 160ms; easing: ease; }
         }
 
-        // Hover-to-open fill bar (grows from center out over 500ms).
-        if root.agent-hover-progress > 0.005: Rectangle {
-            property <length> max-fill-w: max(0px, parent.width - 18px);
-            property <length> fill-w: max-fill-w * clamp(root.agent-hover-progress, 0.0, 1.0);
-            x: (parent.width - fill-w) / 2;
-            y: is-sliver ? 2.75px : (parent.height - 3px);
-            width: fill-w;
-            height: 2px;
-            border-radius: 1px;
-            background: #ceced6;
+        // Hover-to-open fill (.agent-notch-fill): a thin bar with tapered ends
+        // growing from the centre out over 500ms; full, the chat opens early.
+        Rectangle {
+            property <length> inset: is-sliver ? 9px : 16px;
+            property <length> max-fill-w: max(0px, parent.width - 2 * inset);
+            property <bool> filling: root.agent-hovering && !is-closing;
+            x: (parent.width - self.width) / 2;
+            // 4px above the visible bottom edge (the shell's last pixel is its hairline).
+            y: is-sliver ? 3.125px : (parent.height - 4px - 1.5px);
+            width: filling ? max-fill-w : 0px;
+            height: 1.5px;
+            opacity: filling ? 1.0 : 0.0;
+            background: @linear-gradient(90deg, #ceced600 0%, #ceced6 20%, #ceced6 80%, #ceced600 100%);
+            animate width {
+                duration: filling ? 500ms : 160ms;
+                easing: filling ? cubic-bezier(0.25, 0.46, 0.45, 0.94) : ease;
+            }
+            animate opacity { duration: filling ? 120ms : 160ms; easing: ease; }
         }
 
         // Hover + click anywhere on the notch shell (outside Cancel) opens chat early.
@@ -758,53 +781,62 @@ export component OverlayWindow inherits Window {
             clicked => { root.agent-open-clicked(); }
         }
 
-        // Compact header row (23px visible interior above the 1px bottom hairline).
-        // Content fades out swiftly (90ms) on close so it never squishes as the shell folds.
+        // Compact header (.agent-notch-header): spans the full 24px visible height,
+        // 13px side padding. Content fades out fast (110ms) on close so it never
+        // squishes as the shell folds, and fades in after the growth has started
+        // (agent-notch-fade-in: 220ms, 140ms delay).
         Rectangle {
             x: 0px;
             y: 1px;
             width: parent.width;
-            height: 23px;
+            height: 24px;
             background: transparent;
             opacity: is-retracted ? 0.0 : 1.0;
-            animate opacity { duration: 110ms; easing: ease; }
+            animate opacity {
+                duration: is-retracted ? 110ms : 220ms;
+                delay: is-retracted ? 0ms : 140ms;
+                easing: ease;
+            }
 
             Text {
-                x: 12px;
-                // Optical center: compensate Segoe UI's top accent leading so cap-height
+                x: 13px;
+                // Optical center: compensate the font's top accent leading so cap-height
                 // aligns dead-center with the notch and the X icon.
                 y: (parent.height - self.preferred-height) / 2 - 1px;
-                width: max(0px, parent.width - 46px);
+                width: max(0px, parent.width - 13px - 8px - 24px - 13px);
                 height: self.preferred-height;
                 text: root.agent-label;
                 color: #f4f3f8;
-                font-size: 12px;
+                font-size: 12.5px;
                 font-weight: 550;
+                letter-spacing: 0.0625px;
                 horizontal-alignment: root.rtl ? right : left;
                 overflow: elide;
             }
 
-            // Close / cancel button (20x20 circle, optically centered inside the 23px interior).
+            // Close / cancel (.agent-notch-close): a 24px round button with the
+            // 14px lucide X, muted until hovered.
             Rectangle {
-                x: parent.width - 10px - 20px;
+                x: parent.width - 13px - 24px;
                 y: (parent.height - self.height) / 2;
-                width: 20px;
-                height: 20px;
-                border-radius: 10px;
-                background: cancel-ta.has-hover ? #ffffff18 : transparent;
+                width: 24px;
+                height: 24px;
+                border-radius: 12px;
+                background: cancel-ta.has-hover ? #ffffff14 : transparent;
                 animate background { duration: 140ms; easing: ease; }
 
                 Path {
-                    x: 4px;
-                    y: 4px;
-                    width: 12px;
-                    height: 12px;
+                    x: 5px;
+                    y: 5px;
+                    width: 14px;
+                    height: 14px;
                     viewbox-x: 0;
                     viewbox-y: 0;
                     viewbox-width: 24;
                     viewbox-height: 24;
                     stroke: cancel-ta.has-hover ? #f4f3f8 : #a4a3b4;
-                    stroke-width: 2px;
+                    // lucide's stroke-width 2 in its 24-unit box, drawn at 14px.
+                    stroke-width: 1.17px;
                     stroke-line-cap: round;
                     commands: "M 18 6 L 6 18 M 6 6 L 18 18";
                     animate stroke { duration: 140ms; easing: ease; }

@@ -271,7 +271,29 @@ fn handle_action(app: &AppHandle, action: OverlayAction) {
     }
 }
 
+/// Debug-log every lifecycle message (not the per-buffer mic levels), so an
+/// overlay that appears or vanishes unexpectedly can be traced in the log.
+fn trace(msg: &HostMessage) {
+    let kind = match msg {
+        HostMessage::MicLevel { .. } => return,
+        HostMessage::Configure { .. } => "configure".to_string(),
+        HostMessage::Show { state, .. } => format!("show {}", state.state),
+        HostMessage::Update { state, .. } => format!("update {}", state.state),
+        HostMessage::SetPlacement { .. } => "set_placement".to_string(),
+        HostMessage::SetModelLoading { loading } => format!("model_loading {loading}"),
+        HostMessage::OfferFailed { .. } => "offer_failed".to_string(),
+        HostMessage::AgentNotch {
+            phase, generation, ..
+        } => format!("agent_notch {phase:?} #{generation}"),
+        HostMessage::AgentNotchHide { immediate } => format!("agent_notch_hide immediate={immediate}"),
+        HostMessage::Hide => "hide".to_string(),
+        HostMessage::Shutdown => "shutdown".to_string(),
+    };
+    debug!("[GRAIN] slint overlay <- {kind}");
+}
+
 fn ensure_running_and_send(app: &AppHandle, msg: HostMessage) -> bool {
+    trace(&msg);
     let mut guard = worker_slot().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mut w) = *guard {
         if let Ok(Some(status)) = w.child.try_wait() {
@@ -300,6 +322,7 @@ fn ensure_running_and_send(app: &AppHandle, msg: HostMessage) -> bool {
 }
 
 fn send_if_running(msg: HostMessage) {
+    trace(&msg);
     let guard = worker_slot().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref w) = *guard {
         let _ = w.tx.try_send(msg);
@@ -387,14 +410,62 @@ fn accepts_mic_levels(p: &OverlayPresentation) -> bool {
         && p.notice.is_none()
 }
 
-/// Show the overlay with the latest Grain presentation and computed window bounds.
-pub fn show(app: &AppHandle, state: &str, placement: Option<WindowPlacement>) {
+/// Monitor- and DPI-aware bounds for `state`, from Handy's placement geometry
+/// (the cursor's monitor, its scale, Windows' text scale, the chosen edge).
+fn placement_for(app: &AppHandle, state: &str) -> Option<WindowPlacement> {
+    let (logical_width, logical_height) = crate::grain_overlay::confirmation_dimensions(state)
+        .unwrap_or_else(|| crate::overlay::overlay_dimensions(state));
+
+    #[cfg(windows)]
+    {
+        let monitor = crate::overlay::get_monitor_with_cursor(app)?;
+        let scale = monitor.scale_factor();
+        let text_scale = crate::overlay::windows_text_scale_factor();
+        let (x, y, width, height) = crate::overlay::windows_overlay_bounds(
+            *monitor.position(),
+            *monitor.size(),
+            scale,
+            text_scale,
+            logical_width,
+            logical_height,
+            settings::get_settings(app).overlay_position,
+        );
+        Some(WindowPlacement {
+            physical: true,
+            x,
+            y,
+            width: width.max(1) as u32,
+            height: height.max(1) as u32,
+            dpi_scale: scale as f32,
+            text_scale: text_scale as f32,
+        })
+    }
+
+    #[cfg(not(windows))]
+    {
+        let (x, y) =
+            crate::overlay::calculate_overlay_position(app, logical_width, logical_height)?;
+        Some(WindowPlacement {
+            physical: false,
+            x: x.round() as i32,
+            y: y.round() as i32,
+            width: logical_width.round().max(1.0) as u32,
+            height: logical_height.round().max(1.0) as u32,
+            dpi_scale: 1.0,
+            text_scale: 1.0,
+        })
+    }
+}
+
+/// Show the overlay for `state` with the latest Grain presentation.
+pub fn show(app: &AppHandle, state: &str) {
     if !is_active() {
         return;
     }
     if settings::get_settings(app).overlay_style == OverlayStyle::None {
         return;
     }
+    let placement = placement_for(app, state);
     let (mut presentation, icon_b64) = crate::grain_overlay::snapshot_for_native(app);
     presentation.visible = true;
     if presentation.state.is_empty() || matches!(state, "recording" | "streaming" | "transcribing" | "processing" | "dictionary" | "copy") {
@@ -429,7 +500,7 @@ pub fn publish(
 }
 
 /// Show a Handy dictation notice (error/warning) using the localized title.
-pub fn show_notice(app: &AppHandle, notice: &Notice, state: &str, placement: Option<WindowPlacement>) {
+pub fn show_notice(app: &AppHandle, notice: &Notice, state: &str) {
     if !is_active() {
         return;
     }
@@ -437,6 +508,7 @@ pub fn show_notice(app: &AppHandle, notice: &Notice, state: &str, placement: Opt
     if settings.overlay_style == OverlayStyle::None {
         return;
     }
+    let placement = placement_for(app, state);
     ACCEPT_MIC_LEVELS.store(false, Ordering::Relaxed);
     let tray_strings = crate::tray_i18n::get_tray_translations(Some(settings.app_language));
     let label = notice.code.tray_title(&tray_strings).to_string();
@@ -463,12 +535,15 @@ pub fn set_model_loading(loading: bool) {
     send_if_running(HostMessage::SetModelLoading { loading });
 }
 
-/// Reposition the overlay window when placement settings change.
-pub fn update_placement(placement: WindowPlacement) {
+/// Reposition the overlay window when the placement setting changes.
+pub fn reposition(app: &AppHandle) {
     if !is_active() {
         return;
     }
-    send_if_running(HostMessage::SetPlacement { placement });
+    let state = crate::grain_overlay::placement_state(app);
+    if let Some(placement) = placement_for(app, state) {
+        send_if_running(HostMessage::SetPlacement { placement });
+    }
 }
 
 /// Forward mic amplitude (single RMS float, non-blocking) only while the

@@ -103,13 +103,17 @@ pub(crate) fn confirmation_dimensions(state: &str) -> Option<(f64, f64)> {
     matches!(state, "dictionary" | "copy").then_some((400.0, 176.0))
 }
 
-pub(crate) fn active_confirmation_state(app: &AppHandle) -> Option<&'static str> {
-    let ctx = app.try_state::<OverlayContext>()?;
+/// The state whose bounds the overlay currently needs (for repositioning).
+pub(crate) fn placement_state(app: &AppHandle) -> &'static str {
+    let Some(ctx) = app.try_state::<OverlayContext>() else {
+        return "recording";
+    };
     let value = ctx.presentation.lock().unwrap();
     match value.state.as_str() {
-        "dictionary" => Some("dictionary"),
-        "copy" => Some("copy"),
-        _ => None,
+        "dictionary" => "dictionary",
+        "copy" => "copy",
+        "streaming" => "streaming",
+        _ => "recording",
     }
 }
 
@@ -453,6 +457,7 @@ fn on_event_main(app: &AppHandle, event: &DaemonEvent) {
         DaemonEvent::OverlayConfig { position } => {
             if crate::grain_slint_overlay::is_active() {
                 crate::grain_slint_overlay::sync_config(app);
+                crate::grain_slint_overlay::reposition(app);
             } else {
                 let _ = app.emit_to("recording_overlay", "grain-overlay-position", position);
             }
