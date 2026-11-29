@@ -16,8 +16,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use grain_overlay::protocol::{
-    ClipboardOfferPayload, DictionaryOfferPayload, HostMessage, OfferKind, OverlayAction,
-    OverlayEdge, OverlayStatePayload, WindowPlacement,
+    AgentNotchPhase, ClipboardOfferPayload, DictionaryOfferPayload, HostMessage, OfferKind,
+    OverlayAction, OverlayEdge, OverlayStatePayload, WindowPlacement,
 };
 use grain_overlay::wave::audio_amplitude;
 use grain_sdk::PILL_ICON_PX;
@@ -247,6 +247,15 @@ fn handle_action(app: &AppHandle, action: OverlayAction) {
                 }
             });
         }
+        OverlayAction::AgentCancel { generation } => {
+            crate::agent::cancel_from_native(app, generation);
+        }
+        OverlayAction::AgentPrewarm { generation } => {
+            crate::agent::prewarm_from_native(app, generation);
+        }
+        OverlayAction::AgentOpen { generation } => {
+            crate::agent::open_summon_from_native(app, generation);
+        }
     }
 }
 
@@ -321,10 +330,11 @@ fn to_payload(
     }
 }
 
-/// Start the resident Slint overlay worker when overlays are enabled, or keep
-/// zero process/RAM overhead when `overlay_style == None`.
+/// Start the resident Slint overlay worker when dictation overlays OR the Agent
+/// notch are enabled; keep zero process/RAM overhead when both are disabled.
 pub fn init(app: &AppHandle) {
-    if settings::get_settings(app).overlay_style == OverlayStyle::None {
+    let s = settings::get_settings(app);
+    if s.overlay_style == OverlayStyle::None && !s.agent_enabled {
         return;
     }
     let mut guard = worker_slot().lock().unwrap();
@@ -338,7 +348,8 @@ pub fn sync_config(app: &AppHandle) {
     if !is_active() {
         return;
     }
-    if settings::get_settings(app).overlay_style == OverlayStyle::None {
+    let s = settings::get_settings(app);
+    if s.overlay_style == OverlayStyle::None && !s.agent_enabled {
         shutdown();
         return;
     }
@@ -450,6 +461,79 @@ pub fn emit_levels(levels: &[f32]) {
     }
     let amplitude = audio_amplitude(levels);
     send_if_running(HostMessage::MicLevel { amplitude });
+}
+
+/// Compute top-center primary-monitor bounds for the 300x30 Agent listening notch,
+/// matching `grain_notch_sliver.rs::measure` and `agent.rs::place_notch_at_text_scale`.
+pub fn agent_notch_placement(app: &AppHandle) -> Option<WindowPlacement> {
+    let monitor = app.primary_monitor().ok().flatten()?;
+    let scale = monitor.scale_factor();
+    #[cfg(windows)]
+    let text_scale = crate::agent::windows_notch_text_scale();
+    #[cfg(not(windows))]
+    let text_scale = 1.0_f64;
+
+    let area = monitor.work_area();
+    #[cfg(windows)]
+    {
+        let zoom = scale * text_scale;
+        let width = (300.0 * zoom).round().max(1.0) as u32;
+        let height = (30.0 * zoom).round().max(1.0) as u32;
+        let x = area.position.x + (area.size.width as i32 - width as i32) / 2;
+        let y = area.position.y;
+        Some(WindowPlacement {
+            physical: true,
+            x,
+            y,
+            width,
+            height,
+            dpi_scale: scale as f32,
+            text_scale: text_scale as f32,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let logical_area_x = area.position.x as f64 / scale;
+        let logical_area_y = area.position.y as f64 / scale;
+        let logical_area_w = area.size.width as f64 / scale;
+        Some(WindowPlacement {
+            physical: false,
+            x: (logical_area_x + (logical_area_w - 300.0) / 2.0).round() as i32,
+            y: logical_area_y.round() as i32,
+            width: 300,
+            height: 30,
+            dpi_scale: 1.0,
+            text_scale: 1.0,
+        })
+    }
+}
+
+/// Show or update the native Slint Agent listening / working / speaking notch.
+pub fn agent_notch_show(app: &AppHandle, phase: AgentNotchPhase, generation: u64, with_placement: bool) -> bool {
+    if !is_active() {
+        return false;
+    }
+    let placement = if with_placement {
+        agent_notch_placement(app)
+    } else {
+        None
+    };
+    ensure_running_and_send(
+        app,
+        HostMessage::AgentNotch {
+            phase,
+            generation,
+            placement,
+        },
+    )
+}
+
+/// Hide the native Slint Agent notch (`immediate: true` for seamless handoff to WebView).
+pub fn agent_notch_hide(immediate: bool) {
+    if !is_active() {
+        return;
+    }
+    send_if_running(HostMessage::AgentNotchHide { immediate });
 }
 
 /// Hide the overlay with its smooth exit animation (worker stays resident at ~1 MB).

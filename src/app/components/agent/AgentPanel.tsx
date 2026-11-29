@@ -611,7 +611,7 @@ export function AgentPanel() {
           setMode("chat");
           presentUiRef.current(status.returned_view);
         }
-        if (status.opened && status.shown) open();
+        if (status.shown) open();
         generationRef.current = status.generation;
         setCapture({
           ...status,

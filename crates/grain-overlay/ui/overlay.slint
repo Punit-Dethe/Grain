@@ -191,10 +191,22 @@ export component OverlayWindow inherits Window {
     in property <bool> offer-has-countdown: true;
     in property <float> countdown-progress: 1.0;
 
+    // --- Agent listening / working / speaking notch (top-center fused) -------
+    // "starting" | "listening" | "working" | "speaking" | "closing"
+    in property <string> agent-phase: "starting";
+    in property <bool> agent-expanded: false;
+    in property <string> agent-label: "Listening…";
+    in property <image> agent-aura-image;
+    in property <image> agent-sliver-image;
+    in property <float> agent-hover-progress: 0.0;
+
     // --- User actions back to Rust host --------------------------------------
     callback cancel-clicked();
     callback offer-accept-clicked();
     callback offer-decline-clicked();
+    callback agent-cancel-clicked();
+    callback agent-open-clicked();
+    callback agent-hover-changed(bool);
 
     // --- Derived layout geometry ---------------------------------------------
     property <bool> is-dictation: mode == "compact" || mode == "streaming";
@@ -655,6 +667,148 @@ export component OverlayWindow inherits Window {
             width: bar-w;
             height: 2px;
             background: #ffffff;
+        }
+    }
+
+    // =========================================================================
+    // 4. AGENT LISTENING / WORKING / SPEAKING NOTCH (Top-Center Screen-Fused)
+    // Instant native replacement for the compact WebView capture notch; hands
+    // off seamlessly to the Agent WebView panel when expanded to chat/Canvas.
+    // =========================================================================
+    if mode == "agent_notch": Rectangle {
+        property <bool> is-sliver:
+            !root.agent-expanded
+            || root.agent-phase == "working"
+            || root.agent-phase == "speaking"
+            || root.agent-phase == "closing";
+        property <length> target-w: is-sliver ? 120px : min(300px, max(120px, root.width));
+        property <length> target-h: (is-sliver ? 6px : min(30px, max(6px, root.height))) + 1px;
+        property <length> target-r: is-sliver ? 6px : 14px;
+
+        width: target-w;
+        height: target-h;
+        x: (root.width - self.width) / 2;
+        // Offset -1px vertically so the top 1px border sits offscreen while left,
+        // right, and bottom keep the exact 1px #ffffff1c hairline (--notch-edge).
+        y: -1px;
+        border-top-left-radius: 0px;
+        border-top-right-radius: 0px;
+        border-bottom-left-radius: target-r;
+        border-bottom-right-radius: target-r;
+        border-width: 1px;
+        border-color: is-sliver ? transparent : #ffffff1c;
+        background: is-sliver ? #030305 : #0a0a0e;
+        clip: true;
+
+        animate width { duration: 420ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+        animate height { duration: 420ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+        animate border-bottom-left-radius { duration: 420ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+        animate border-bottom-right-radius { duration: 420ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+        animate background { duration: 360ms; easing: ease; }
+        animate border-color { duration: 360ms; easing: ease; }
+
+        // Living multi-color voice-reactive aura (sky blue blended with warm orange/yellow).
+        Image {
+            x: 0px;
+            y: 1px;
+            width: parent.width;
+            height: max(0px, parent.height - 1px);
+            source: root.agent-aura-image;
+            image-fit: fill;
+            opacity: is-sliver ? 0.0 : 1.0;
+            animate opacity { duration: 180ms; easing: ease; }
+        }
+
+        // Retracted sliver sweeping bar (warm orange-yellow working / cool blue speaking).
+        Image {
+            x: 9px;
+            y: 2.75px;
+            width: max(0px, parent.width - 18px);
+            height: 2.25px;
+            source: root.agent-sliver-image;
+            image-fit: fill;
+            opacity: (is-sliver && (root.agent-phase == "working" || root.agent-phase == "speaking") && root.agent-hover-progress < 0.01)
+                ? 1.0
+                : 0.0;
+            animate opacity { duration: 160ms; easing: ease; }
+        }
+
+        // Hover-to-open fill bar (grows from center out over 500ms).
+        if root.agent-hover-progress > 0.005: Rectangle {
+            property <length> max-fill-w: max(0px, parent.width - 18px);
+            property <length> fill-w: max-fill-w * clamp(root.agent-hover-progress, 0.0, 1.0);
+            x: (parent.width - fill-w) / 2;
+            y: is-sliver ? 2.75px : (parent.height - 3px);
+            width: fill-w;
+            height: 2px;
+            border-radius: 1px;
+            background: #ceced6;
+        }
+
+        // Hover + click anywhere on the notch shell (outside Cancel) opens chat early.
+        notch-ta := TouchArea {
+            enabled: root.agent-phase != "closing";
+            mouse-cursor: pointer;
+            changed has-hover => { root.agent-hover-changed(self.has-hover); }
+            clicked => { root.agent-open-clicked(); }
+        }
+
+        // Compact header row (status label + cancel button).
+        Rectangle {
+            x: 0px;
+            y: 1px;
+            width: parent.width;
+            height: 30px;
+            background: transparent;
+            opacity: is-sliver ? 0.0 : 1.0;
+            animate opacity { duration: 180ms; easing: ease; }
+
+            Text {
+                x: 13px;
+                y: 0px;
+                width: max(0px, parent.width - 54px);
+                height: 30px;
+                text: root.agent-label;
+                color: #f4f3f8;
+                font-size: 12.5px;
+                font-weight: 550;
+                vertical-alignment: center;
+                horizontal-alignment: root.rtl ? right : left;
+                overflow: elide;
+            }
+
+            // Close / cancel button (24x24 circle, matches .agent-notch-close).
+            Rectangle {
+                x: parent.width - 13px - 24px;
+                y: 3px;
+                width: 24px;
+                height: 24px;
+                border-radius: 12px;
+                background: cancel-ta.has-hover ? #ffffff18 : transparent;
+                animate background { duration: 140ms; easing: ease; }
+
+                Path {
+                    x: 5px;
+                    y: 5px;
+                    width: 14px;
+                    height: 14px;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    stroke: cancel-ta.has-hover ? #f4f3f8 : #a4a3b4;
+                    stroke-width: 2px;
+                    stroke-line-cap: round;
+                    commands: "M 18 6 L 6 18 M 6 6 L 18 18";
+                    animate stroke { duration: 140ms; easing: ease; }
+                }
+
+                cancel-ta := TouchArea {
+                    enabled: !is-sliver;
+                    mouse-cursor: pointer;
+                    clicked => { root.agent-cancel-clicked(); }
+                }
+            }
         }
     }
 }

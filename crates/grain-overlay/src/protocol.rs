@@ -63,7 +63,19 @@ pub struct OverlayStrings {
     pub dictionary_accept: String,
     pub dictionary_dismiss: String,
     pub dictionary_error: String,
+    #[serde(default = "default_agent_starting")]
+    pub agent_starting: String,
+    #[serde(default = "default_agent_listening")]
+    pub agent_listening: String,
     pub rtl: bool,
+}
+
+fn default_agent_starting() -> String {
+    "Starting…".into()
+}
+
+fn default_agent_listening() -> String {
+    "Listening…".into()
 }
 
 impl Default for OverlayStrings {
@@ -80,6 +92,8 @@ impl Default for OverlayStrings {
             dictionary_accept: "Add to dictionary".into(),
             dictionary_dismiss: "Don’t save".into(),
             dictionary_error: "Couldn’t save this word".into(),
+            agent_starting: default_agent_starting(),
+            agent_listening: default_agent_listening(),
             rtl: false,
         }
     }
@@ -154,8 +168,30 @@ pub enum HostMessage {
         kind: OfferKind,
         id: u32,
     },
+    /// Show or update the top-fused native Slint Agent listening/working/speaking notch.
+    AgentNotch {
+        phase: AgentNotchPhase,
+        generation: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placement: Option<WindowPlacement>,
+    },
+    /// Hide the Agent notch (`immediate: true` when handing off to the WebView chat panel;
+    /// `immediate: false` to smoothly retract back into the top resting sliver).
+    AgentNotchHide {
+        #[serde(default)]
+        immediate: bool,
+    },
     Hide,
     Shutdown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentNotchPhase {
+    Starting,
+    Listening,
+    Working,
+    Speaking,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,4 +209,7 @@ pub enum OverlayAction {
     Cancel,
     ResolveDictionary { id: u32, save: bool },
     ResolveClipboard { id: u32, copy: bool },
+    AgentCancel { generation: u64 },
+    AgentPrewarm { generation: u64 },
+    AgentOpen { generation: u64 },
 }

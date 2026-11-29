@@ -126,7 +126,40 @@ fn worker_handles_full_dictation_and_offer_lifecycle_and_exits_cleanly() {
         },
     });
 
-    // 5. Hide + Shutdown -> must exit cleanly with status 0.
+    // 5. Agent listening -> working -> speaking -> hide lifecycle
+    let agent_placement = WindowPlacement {
+        physical: true,
+        x: 810,
+        y: 0,
+        width: 300,
+        height: 30,
+        dpi_scale: 1.0,
+        text_scale: 1.0,
+    };
+    send(&HostMessage::AgentNotch {
+        phase: grain_overlay::protocol::AgentNotchPhase::Starting,
+        generation: 7,
+        placement: Some(agent_placement),
+    });
+    send(&HostMessage::AgentNotch {
+        phase: grain_overlay::protocol::AgentNotchPhase::Listening,
+        generation: 7,
+        placement: None,
+    });
+    send(&HostMessage::MicLevel { amplitude: 0.75 });
+    send(&HostMessage::AgentNotch {
+        phase: grain_overlay::protocol::AgentNotchPhase::Working,
+        generation: 7,
+        placement: None,
+    });
+    send(&HostMessage::AgentNotch {
+        phase: grain_overlay::protocol::AgentNotchPhase::Speaking,
+        generation: 7,
+        placement: None,
+    });
+    send(&HostMessage::AgentNotchHide { immediate: true });
+
+    // 6. Hide + Shutdown -> must exit cleanly with status 0.
     send(&HostMessage::Hide);
     send(&HostMessage::Shutdown);
     drop(stdin);
