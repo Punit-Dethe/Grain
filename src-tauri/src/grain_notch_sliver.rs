@@ -327,9 +327,11 @@ mod imp {
                 sliver.hidden = hidden;
                 sliver.hover_since = None;
                 sliver.fired = false;
-                // Auto-hiding, the closing notch hands back a sliver that is
-                // down; it then slides away.
-                sliver.slide = Slide::rest(if hidden { 0.0 } else { 1.0 });
+                // When autohide is enabled and no background run/speech is active,
+                // keep the restored sliver tucked away so closing a notch never
+                // flashes a stray sliver before hiding.
+                let autohide_idle = AUTOHIDE.load(Ordering::SeqCst) && !animated();
+                sliver.slide = Slide::rest(if hidden || autohide_idle { 0.0 } else { 1.0 });
                 Some(sliver.hwnd)
             }) else {
                 return;
@@ -342,9 +344,6 @@ mod imp {
                     reposition();
                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 }
-            }
-            if !hidden && AUTOHIDE.load(Ordering::SeqCst) {
-                tuck_away();
             }
             sync_work_timer();
         });

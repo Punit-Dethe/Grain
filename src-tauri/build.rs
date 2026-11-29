@@ -3,6 +3,7 @@ fn main() {
     build_apple_intelligence_bridge();
 
     generate_tray_translations();
+    generate_overlay_translations(); // [GRAIN] native Slint dictation overlay strings
 
     // Linux ships transcribe-cpp as a shared libtranscribe + loadable ggml
     // backend modules (the `dynamic-backends` posture in Cargo.toml). Bake an
@@ -342,6 +343,57 @@ fn generate_tray_translations() {
     out.push_str("    m\n});\n");
 
     fs::write(Path::new(&out_dir).join("tray_translations.rs"), out).unwrap();
+}
+
+/// [GRAIN] Generate the native Slint dictation overlay's strings from the
+/// English `translation.json` (Grain is English-only, so one table, no locale
+/// matching or RTL).
+fn generate_overlay_translations() {
+    use std::fs;
+    use std::path::Path;
+
+    let out_dir = std::env::var("OUT_DIR").unwrap();
+    let json_path = Path::new("../src/app/i18n/locales/en/translation.json");
+    println!("cargo:rerun-if-changed={}", json_path.display());
+
+    const KEYS: [(&str, &str, &str); 12] = [
+        ("transcribing", "overlay", "transcribing"),
+        ("processing", "overlay", "processing"),
+        ("loading_model", "handySync", "loadingModel"),
+        ("clipboard_title", "clipboardOffer", "title"),
+        ("clipboard_accept", "clipboardOffer", "accept"),
+        ("clipboard_decline", "clipboardOffer", "decline"),
+        ("clipboard_error", "clipboardOffer", "error"),
+        ("dictionary_title", "dictionarySuggestion", "title"),
+        ("dictionary_accept", "dictionarySuggestion", "accept"),
+        ("dictionary_dismiss", "dictionarySuggestion", "dismiss"),
+        ("dictionary_error", "dictionarySuggestion", "error"),
+        ("agent_listening", "agent", "notchListening"),
+    ];
+
+    let content = fs::read_to_string(json_path).expect("read English translation.json");
+    let parsed: serde_json::Value =
+        serde_json::from_str(&content).expect("parse English translation.json");
+
+    let mut out = String::from(
+        "// Auto-generated from src/app/i18n/locales/en/translation.json - do not edit\n\n\
+         pub fn overlay_strings() -> grain_overlay::protocol::OverlayStrings {\n\
+         \x20   grain_overlay::protocol::OverlayStrings {\n",
+    );
+    for (field, section, key) in KEYS {
+        let val = parsed
+            .get(section)
+            .and_then(|s| s.get(key))
+            .and_then(|v| v.as_str())
+            .unwrap_or_else(|| panic!("missing English overlay string {section}.{key}"));
+        out.push_str(&format!(
+            "        {field}: \"{}\".into(),\n",
+            escape_string(val)
+        ));
+    }
+    out.push_str("        rtl: false,\n    }\n}\n");
+
+    fs::write(Path::new(&out_dir).join("overlay_translations.rs"), out).unwrap();
 }
 
 fn camel_to_snake(s: &str) -> String {

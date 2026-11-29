@@ -49,12 +49,13 @@ const AGENT_LLM_TIMEOUT: Duration = Duration::from_secs(120);
 /// stays 600x360 — so the transparent rest never eats clicks (Windows).
 const NOTCH_REPLY: (f64, f64) = (760.0, 620.0);
 /// The compact shell, in CSS px (`.agent-notch` in agent.css).
-const NOTCH_COMPACT: (f64, f64) = (300.0, 30.0);
+const NOTCH_COMPACT: (f64, f64) = (300.0, 24.0);
 /// The shell's CSS expansion (`--notch-grow` in agent.css) plus a frame.
 /// Native window work waits for it: any restyle mid-growth re-presents WebView2.
 const NOTCH_GROW: Duration = Duration::from_millis(460);
-/// The shell's retract-on-close (`--notch-close` in agent.css) plus a frame.
-const NOTCH_CLOSE: Duration = Duration::from_millis(320);
+/// The shell's retract-on-close (`--notch-close` in agent.css = 250ms) plus buffer
+/// so rapid closes after opening never cut off mid-animation.
+const NOTCH_CLOSE: Duration = Duration::from_millis(340);
 
 /// The Agent's system instruction. The user's dictated/typed instruction is the
 /// task; the selected text (if any) is supplied as context separately.
@@ -616,10 +617,8 @@ fn collapse_to_listening(app: &AppHandle) -> bool {
         return false;
     };
     state.reply_visible.store(false, Ordering::SeqCst);
-    #[cfg(windows)]
-    set_compact_notch_region(&window, true);
-    #[cfg(not(windows))]
-    let _ = &window;
+    // No compact clip here: clipping now would cut the shell's shrink off in
+    // its first frame. The panel applies it once the shell has settled.
     // Typing goes back to whatever the user was in.
     let _ = window.set_focusable(false);
     let _ = app.emit_to(PANEL_LABEL, "agent-collapse", ());
@@ -811,6 +810,14 @@ fn summon_inner(app: &AppHandle) {
                 return;
             }
             let _ = app.emit_to(PANEL_LABEL, "agent-listening", summon_gen);
+            if !reply_shown(&app) {
+                crate::grain_slint_overlay::agent_notch_show(
+                    &app,
+                    grain_overlay::protocol::AgentNotchPhase::Listening,
+                    summon_gen,
+                    false,
+                );
+            }
             crate::grain_capture::announce_agent_ready(&app, &rm, readiness);
         }
         drop(start_guard);
@@ -1007,8 +1014,13 @@ fn build_window(
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
                     let handle = app.clone();
-                    let _ =
-                        app.run_on_main_thread(move || ensure_capture_notch(&handle, generation));
+                    let _ = app.run_on_main_thread(move || {
+                        if crate::grain_slint_overlay::is_active() && waiting_for_reply(&handle) {
+                            ensure_hidden_reply_webview(&handle, generation);
+                        } else {
+                            ensure_capture_notch(&handle, generation);
+                        }
+                    });
                 });
                 return;
             }
@@ -1344,6 +1356,35 @@ fn focus_revealed_notch(app: &AppHandle, generation: u64) {
     }
 }
 
+/// [GRAIN] Build the hidden Agent WebView for `generation` so it can receive
+/// `agent-instruction`, run `agentRun`, and reveal seamlessly when the reply
+/// lands (or when the user hovers/clicks the Slint listening notch). Main thread only.
+fn ensure_hidden_reply_webview(app: &AppHandle, generation: u64) -> Option<tauri::WebviewWindow> {
+    let state = app.state::<AgentState>();
+    if state.summon_gen.load(Ordering::SeqCst) != generation {
+        return None;
+    }
+    if let Some(window) = app.get_webview_window(PANEL_LABEL) {
+        if state.notch_generation.load(Ordering::SeqCst) == generation {
+            return Some(window);
+        }
+        let _ = window.destroy();
+        return None;
+    }
+    state.notch_generation.store(generation, Ordering::SeqCst);
+    let window = match build_window(app, generation, NOTCH_REPLY.0, NOTCH_REPLY.1) {
+        Ok(window) => window,
+        Err(error) => {
+            warn!("[GRAIN] agent: failed to build hidden reply webview: {error}");
+            return None;
+        }
+    };
+    place_notch_at_text_scale(&window, NOTCH_REPLY);
+    #[cfg(windows)]
+    set_notch_region(&window, None);
+    Some(window)
+}
+
 fn ensure_capture_notch(app: &AppHandle, generation: u64) {
     let state = app.state::<AgentState>();
     if state.summon_gen.load(Ordering::SeqCst) != generation
@@ -1351,6 +1392,34 @@ fn ensure_capture_notch(app: &AppHandle, generation: u64) {
     {
         return;
     }
+
+    // [GRAIN] Show the resident Slint Agent listening notch immediately (<2ms,
+    // zero WebView2 creation while listening). The WebView is created lazily
+    // only when the user submits voice or hovers/clicks to expand into chat.
+    if crate::grain_slint_overlay::is_active() {
+        if let Some(window) = app.get_webview_window(PANEL_LABEL) {
+            if state.notch_generation.load(Ordering::SeqCst) == generation {
+                return;
+            }
+            let _ = window.destroy();
+        }
+        state.notch_generation.store(generation, Ordering::SeqCst);
+        let phase = if waiting_for_reply(app) {
+            grain_overlay::protocol::AgentNotchPhase::Working
+        } else if state.dictation_capture.lock().unwrap().is_some() {
+            grain_overlay::protocol::AgentNotchPhase::Listening
+        } else {
+            grain_overlay::protocol::AgentNotchPhase::Starting
+        };
+        if crate::grain_slint_overlay::agent_notch_show(app, phase, generation, true) {
+            crate::grain_notch_sliver::set_hidden(app, true);
+            if waiting_for_reply(app) {
+                let _ = ensure_hidden_reply_webview(app, generation);
+            }
+            return;
+        }
+    }
+
     let show = || -> Result<(), String> {
         if let Some(window) = app.get_webview_window(PANEL_LABEL) {
             if state.notch_generation.load(Ordering::SeqCst) != generation {
@@ -1468,6 +1537,7 @@ pub(crate) fn open_notch(app: &AppHandle) {
         let _ = window.destroy();
         return;
     }
+    crate::grain_slint_overlay::agent_notch_hide(true);
     crate::grain_notch_sliver::set_hidden(app, true);
     state.reply_visible.store(true, Ordering::SeqCst);
     state
@@ -2216,6 +2286,14 @@ pub async fn agent_present_reply(app: AppHandle, generation: u64) -> Result<(), 
         // Compact spoken reply: stay compact with the speaking bar; hover or
         // click opens it (`agent_open_summon`), speech end retracts it.
         if compact_speech_current(&handle) == Some(generation) {
+            if crate::grain_slint_overlay::is_active() {
+                crate::grain_slint_overlay::agent_notch_show(
+                    &handle,
+                    grain_overlay::protocol::AgentNotchPhase::Speaking,
+                    generation,
+                    false,
+                );
+            }
             let _ = handle.emit_to(PANEL_LABEL, "agent-speaking", generation);
             return;
         }
@@ -2228,6 +2306,9 @@ pub async fn agent_present_reply(app: AppHandle, generation: u64) -> Result<(), 
         #[cfg(not(windows))]
         place_notch_at_text_scale(&window, NOTCH_REPLY);
         state.reply_visible.store(true, Ordering::SeqCst);
+        state.open_shown.store(true, Ordering::SeqCst);
+        crate::grain_slint_overlay::agent_notch_hide(true);
+        let _ = window.show();
         let _ = handle.emit_to(PANEL_LABEL, "agent-reveal", ());
         let app = handle.clone();
         tauri::async_runtime::spawn(async move {
@@ -2279,6 +2360,71 @@ pub async fn agent_open_summon(app: AppHandle, generation: u64) -> Result<(), St
     .map_err(|error| error.to_string())
 }
 
+/// [GRAIN] Cancel button clicked on the native Slint Agent listening notch.
+pub(crate) fn cancel_from_native(app: &AppHandle, generation: u64) {
+    let Some(state) = app.try_state::<AgentState>() else {
+        return;
+    };
+    if state.summon_gen.load(Ordering::SeqCst) != generation {
+        return;
+    }
+    cancel_notch_capture(app);
+}
+
+/// [GRAIN] Pointer started hovering on the native Slint Agent notch: prewarm the
+/// hidden WebView while the 500ms hover bar fills so expanding into chat is instant.
+pub(crate) fn prewarm_from_native(app: &AppHandle, generation: u64) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(state) = handle.try_state::<AgentState>() else {
+            return;
+        };
+        if state.summon_gen.load(Ordering::SeqCst) != generation
+            || state.reply_visible.load(Ordering::SeqCst)
+        {
+            return;
+        }
+        let _ = ensure_hidden_reply_webview(&handle, generation);
+    });
+}
+
+/// [GRAIN] Click or completed 500ms hover on the native Slint Agent notch:
+/// reveal the full Agent chat WebView early while recording/working continues.
+pub(crate) fn open_summon_from_native(app: &AppHandle, generation: u64) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(state) = handle.try_state::<AgentState>() else {
+            return;
+        };
+        let speaking = compact_speech_current(&handle) == Some(generation);
+        if state.summon_gen.load(Ordering::SeqCst) != generation
+            || state.reply_visible.load(Ordering::SeqCst)
+            || !(notch_listening(&handle) || waiting_for_reply(&handle) || speaking)
+        {
+            return;
+        }
+        let Some(window) = ensure_hidden_reply_webview(&handle, generation) else {
+            return;
+        };
+        state.compact_speech.store(0, Ordering::SeqCst);
+        #[cfg(windows)]
+        set_compact_notch_region(&window, false);
+        #[cfg(not(windows))]
+        place_notch_at_text_scale(&window, NOTCH_REPLY);
+        state.reply_visible.store(true, Ordering::SeqCst);
+        state.open_shown.store(true, Ordering::SeqCst);
+        crate::grain_slint_overlay::agent_notch_hide(true);
+        let _ = window.show();
+        let _ = handle.emit_to(PANEL_LABEL, "agent-reveal", ());
+        let app = handle.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(NOTCH_GROW).await;
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || focus_revealed_notch(&handle, generation));
+        });
+    });
+}
+
 fn waiting_for_reply(app: &AppHandle) -> bool {
     app.try_state::<AgentState>()
         .is_some_and(|state| state.waiting_for_reply.load(Ordering::SeqCst))
@@ -2302,11 +2448,22 @@ fn begin_reply_wait(app: &AppHandle) {
     let state = app.state::<AgentState>();
     state.waiting_for_reply.store(true, Ordering::SeqCst);
     let generation = state.summon_gen.load(Ordering::SeqCst);
+    if crate::grain_slint_overlay::is_active() && !reply_shown(app) {
+        crate::grain_slint_overlay::agent_notch_show(
+            app,
+            grain_overlay::protocol::AgentNotchPhase::Working,
+            generation,
+            false,
+        );
+    }
     // HandyKeys invokes Enter on its manager thread. Registration waits for
     // that same manager's reply, so never mutate shortcuts inside the callback.
     // Use the existing main queue, without another worker or retained service.
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
+        if crate::grain_slint_overlay::is_active() && reply_wait_is_current(&handle, generation) {
+            let _ = ensure_hidden_reply_webview(&handle, generation);
+        }
         let state = handle.state::<AgentState>();
         state.transient_shortcuts.claim(|| {
             if !reply_wait_is_current(&handle, generation) {
@@ -2685,7 +2842,9 @@ pub fn global_close(app: &AppHandle) {
     let dictation_live = ordinary_dictation_live(app);
     // Opened early, Escape closes the notch and the request carries on.
     let waiting = waiting_for_reply(app) && !reply_shown(app);
-    match escape_target(input_live, dictation_live, waiting) {
+    let target = escape_target(input_live, dictation_live, waiting);
+    log::debug!("[GRAIN] agent: Escape -> {target:?}");
+    match target {
         EscapeTarget::AgentInput => {
             input_cancel(app);
             return;
@@ -2817,10 +2976,19 @@ fn close_panel_animated(app: &AppHandle, generation: u64) {
     if sliver_speaking {
         crate::grain_tts::stop();
     }
+    crate::grain_slint_overlay::agent_notch_hide(false);
     let _ = app.emit_to(PANEL_LABEL, "agent-dismiss", ());
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(NOTCH_CLOSE).await;
+        // Wait for the 260ms retract animation to settle (280ms for Slint-only
+        // listening notch; NOTCH_CLOSE = 340ms when an open WebView panel closes).
+        let has_webview = app.get_webview_window(PANEL_LABEL).is_some();
+        tokio::time::sleep(if has_webview {
+            NOTCH_CLOSE
+        } else {
+            Duration::from_millis(280)
+        })
+        .await;
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             if handle
@@ -2833,9 +3001,23 @@ fn close_panel_animated(app: &AppHandle, generation: u64) {
             if let Some(panel) = handle.get_webview_window(PANEL_LABEL) {
                 let _ = panel.close();
             } else {
-                // No Destroyed event will release them.
+                // Reveal the native resting sliver FIRST (while Slint still holds the
+                // pixel-identical settled sliver frame), then unmap Slint 25ms later so
+                // there is zero blank gap or disappear-then-reappear flicker.
+                crate::grain_notch_sliver::set_hidden(&handle, false);
                 unregister_transient_shortcuts_deferred(&handle);
                 close_keeping_chat(&handle);
+                let cleanup_app = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    if cleanup_app
+                        .try_state::<AgentState>()
+                        .map(|state| state.summon_gen.load(Ordering::SeqCst))
+                        == Some(generation)
+                    {
+                        crate::grain_slint_overlay::agent_notch_hide(true);
+                    }
+                });
             }
         });
     });

@@ -2777,6 +2777,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "grain-core",
+ "grain-overlay",
  "grain-recall",
  "grain-sdk",
  "grain-tdt",
@@ -2872,6 +2873,14 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "grain-overlay"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

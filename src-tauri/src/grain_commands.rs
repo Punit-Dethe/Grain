@@ -562,6 +562,10 @@ pub fn change_agent_enabled_setting(
     settings::write_settings(&app, settings);
     // [GRAIN] The resting notch sliver exists only while the Agent is enabled.
     crate::grain_notch_sliver::sync(&app);
+    if enabled {
+        crate::grain_slint_overlay::init(&app);
+    }
+    crate::grain_slint_overlay::sync_config(&app);
     Ok(())
 }
 
@@ -581,6 +585,7 @@ pub fn change_agent_notch_autohide_setting(
     settings.agent_notch_autohide = enabled;
     settings::write_settings(&app, settings);
     crate::grain_notch_sliver::sync(&app);
+    crate::grain_slint_overlay::sync_config(&app);
     Ok(())
 }
 

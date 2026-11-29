@@ -69,7 +69,10 @@ fn announce(
         let _ = app.run_on_main_thread(move || {
             if dictation_overlay && ready_manager.is_recording_readiness_current(generation) {
                 crate::grain_overlay::mark_ready(&handle);
-                crate::overlay::emit_recording_ready(&handle);
+                // The native overlay takes readiness from mark_ready's publish.
+                if !crate::grain_slint_overlay::is_active() {
+                    crate::overlay::emit_recording_ready(&handle);
+                }
             }
         });
         if cue && manager.is_recording_readiness_current(generation) {

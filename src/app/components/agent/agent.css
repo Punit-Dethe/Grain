@@ -23,8 +23,8 @@ html[data-window="agent-panel"] body {
   --notch-ease: cubic-bezier(0.16, 1, 0.3, 1);
   /* NOTCH_GROW in agent.rs and the grown timer in AgentPanel wait for this. */
   --notch-grow: 420ms;
-  /* NOTCH_CLOSE in agent.rs and `dismiss` in AgentPanel wait for this. */
-  --notch-close: 300ms;
+  /* NOTCH_CLOSE in agent.rs (340ms) gives this 250ms retract full clearance. */
+  --notch-close: 250ms;
   --notch-reply-header: 34px;
   /* The chat shell's default (CHAT_SIZE in AgentPanel.tsx); the shell sets
      the user's dragged size inline. The window is larger (room for the
@@ -57,14 +57,14 @@ html[data-window="agent-panel"] body {
   display: flex;
   flex-direction: column;
   width: min(300px, 100vw);
-  height: min(30px, 100vh);
+  height: min(24px, 100vh);
   margin-inline: auto;
   overflow: hidden;
   isolation: isolate;
   color: var(--agc-ink);
   background: var(--agc-bg);
   box-shadow: var(--notch-edge);
-  border-radius: 0 0 14px 14px;
+  border-radius: 0 0 12px 12px;
   transition:
     width var(--notch-grow) var(--notch-ease),
     height var(--notch-grow) var(--notch-ease),
@@ -122,8 +122,7 @@ html[data-window="agent-panel"] body {
   opacity: 0;
 }
 
-.agent-notch.is-entering .agent-notch-header > *,
-.agent-notch.is-entering .agent-notch-voice {
+.agent-notch.is-entering .agent-notch-header > * {
   opacity: 0;
 }
 
@@ -152,9 +151,7 @@ html[data-window="agent-panel"] body {
 }
 
 .agent-notch[data-phase="working"] .agent-notch-header > *,
-.agent-notch[data-phase="working"] .agent-notch-voice,
-.agent-notch[data-phase="speaking"] .agent-notch-header > *,
-.agent-notch[data-phase="speaking"] .agent-notch-voice {
+.agent-notch[data-phase="speaking"] .agent-notch-header > * {
   opacity: 0;
   transition: opacity 120ms ease;
 }
@@ -224,6 +221,15 @@ html[data-window="agent-panel"] body {
     background-color var(--notch-close) ease;
 }
 
+/* When the resting sliver is auto-hidden, fold cleanly into the top-center
+   point (0x0) instead of stopping on an intermediate 120x6 sliver. */
+.agent-notch[data-autohide].is-closing,
+.agent-notch[data-autohide].is-reply.is-fit.is-closing {
+  width: 0px;
+  height: 0px;
+  border-radius: 0;
+}
+
 .agent-notch.is-closing .agent-notch-header > *,
 .agent-notch.is-closing .agent-notch-reply,
 .agent-notch.is-closing .agent-notch-recall,
@@ -235,7 +241,7 @@ html[data-window="agent-panel"] body {
 
 .agent-notch-header {
   box-sizing: border-box;
-  flex: 0 0 min(30px, 100vh);
+  flex: 0 0 min(24px, 100vh);
   min-width: 0;
   display: flex;
   align-items: center;
@@ -275,6 +281,12 @@ html[data-window="agent-panel"] body {
   transition:
     opacity 220ms ease,
     transform var(--notch-grow) var(--notch-ease);
+}
+
+/* "Listening…" uses the OS UI font, the same face the native Slint notch
+   draws with, so the two listening notches read identically. */
+.agent-notch-status {
+  font-family: system-ui, "Segoe UI", sans-serif;
 }
 
 .agent-notch-brand {
@@ -369,19 +381,6 @@ html[data-window="agent-panel"] body {
   opacity: 1;
   transform: none;
   transition-delay: 90ms, 0ms;
-}
-
-/* The voice: the bottom fade, lifted and brightened by the mic level
-   (AgentVoiceFade writes transform and opacity). Scales from the bottom edge. */
-.agent-notch-voice {
-  position: absolute;
-  z-index: -1;
-  inset: 0;
-  pointer-events: none;
-  opacity: 0;
-  transform-origin: bottom;
-  will-change: transform, opacity;
-  background: linear-gradient(to top, #ffffff3d, #ffffff0d 55%, transparent);
 }
 
 .agent-notch-control,

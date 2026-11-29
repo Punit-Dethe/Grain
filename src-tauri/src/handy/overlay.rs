@@ -198,7 +198,7 @@ fn force_overlay_topmost(overlay_window: &tauri::webview::WebviewWindow) {
     });
 }
 
-fn get_monitor_with_cursor(app_handle: &AppHandle) -> Option<tauri::Monitor> {
+pub(crate) fn get_monitor_with_cursor(app_handle: &AppHandle) -> Option<tauri::Monitor> {
     if let Some(mouse_location) = input::get_cursor_position(app_handle) {
         if let Ok(monitors) = app_handle.available_monitors() {
             for monitor in monitors {
@@ -266,7 +266,7 @@ fn is_mouse_within_monitor(
 /// converts PhysicalPosition using the scale factor of the monitor the window
 /// is *currently* on, which is wrong when moving cross-monitor. Windows uses
 /// `place_windows_overlay` instead (no single logical space across mixed DPI).
-fn calculate_overlay_position(
+pub(crate) fn calculate_overlay_position(
     app_handle: &AppHandle,
     width: f64,
     height: f64,
@@ -315,7 +315,7 @@ static WINDOWS_OVERLAY_IS_STREAMING: AtomicBool = AtomicBool::new(false);
 /// Windows accessibility text size (Settings > Accessibility > Text size), a
 /// separate axis from display scaling that WebView2 applies as a document zoom.
 #[cfg(target_os = "windows")]
-fn windows_text_scale_factor() -> f64 {
+pub(crate) fn windows_text_scale_factor() -> f64 {
     // Absent until the user moves the slider off 100%; stored as a percentage.
     winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
         .open_subkey(r"Software\Microsoft\Accessibility")
@@ -327,7 +327,7 @@ fn windows_text_scale_factor() -> f64 {
 /// Overlay rectangle in the destination monitor's physical pixels, so nothing
 /// is converted through the window's previous-monitor DPI.
 #[cfg(target_os = "windows")]
-fn windows_overlay_bounds(
+pub(crate) fn windows_overlay_bounds(
     monitor_position: PhysicalPosition<i32>,
     monitor_size: PhysicalSize<u32>,
     scale: f64,
@@ -552,6 +552,13 @@ pub(crate) fn show_overlay_state(app_handle: &AppHandle, state: &str) {
 }
 
 fn show_overlay_state_on_main(app_handle: &AppHandle, state: &str) {
+    // [GRAIN] The native Slint overlay owns the dictation surfaces.
+    if crate::grain_slint_overlay::is_active() {
+        OVERLAY_SHOW_GENERATION.fetch_add(1, Ordering::SeqCst);
+        crate::grain_slint_overlay::show(app_handle, state);
+        return;
+    }
+
     // Size the overlay for this state (compact vs. streaming), then position it.
     // [GRAIN] Grain-owned presentations supply their own bounds.
     let (width, height) = crate::grain_overlay::confirmation_dimensions(state)
@@ -692,8 +699,14 @@ pub fn show_overlay_notice(app_handle: &AppHandle, notice: &Notice) {
     let notice = notice.clone();
     // On the main thread for the same reason as show_overlay_state.
     let _ = app_handle.run_on_main_thread(move || {
-        let _ = handle.emit_to("recording_overlay", "overlay-notice", notice);
-        show_overlay_state_on_main(&handle, state);
+        // [GRAIN] The native Slint overlay shows the notice itself.
+        if crate::grain_slint_overlay::is_active() {
+            OVERLAY_SHOW_GENERATION.fetch_add(1, Ordering::SeqCst);
+            crate::grain_slint_overlay::show_notice(&handle, &notice, state);
+        } else {
+            let _ = handle.emit_to("recording_overlay", "overlay-notice", notice);
+            show_overlay_state_on_main(&handle, state);
+        }
 
         let generation = OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst);
         OVERLAY_NOTICE_GENERATION.store(generation, Ordering::SeqCst);
@@ -790,6 +803,11 @@ static OVERLAY_SESSION_LIVE: AtomicBool = AtomicBool::new(false);
 pub fn hide_recording_overlay(app_handle: &AppHandle) {
     OVERLAY_SESSION_SHOWING.store(false, Ordering::SeqCst);
     OVERLAY_SESSION_LIVE.store(false, Ordering::SeqCst);
+    // [GRAIN] Native Slint overlay handles its own smooth exit animation and window hide.
+    if crate::grain_slint_overlay::is_active() {
+        crate::grain_slint_overlay::hide();
+        return;
+    }
     // Always hide the overlay regardless of settings - if setting was changed while recording,
     // we still want to hide it properly
     if let Some(overlay_window) = app_handle.get_webview_window("recording_overlay") {
@@ -868,6 +886,12 @@ pub fn emit_levels(app_handle: &AppHandle, levels: &[f32]) {
     // `emit_to` with the overlay's window label produces a single
     // eval_script call per callback, cutting the per-callback WebKit
     // dispatch work in half.
+    // [GRAIN] Native Slint overlay receives a single RMS float over stdio (zero wry eval_script).
+    if crate::grain_slint_overlay::is_active() {
+        crate::grain_slint_overlay::emit_levels(levels);
+        return;
+    }
+
     let _ = app_handle.emit_to("recording_overlay", "mic-level", levels);
 }
 

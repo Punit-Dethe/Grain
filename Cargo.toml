@@ -10,6 +10,7 @@
 resolver = "2"
 members = [
     "crates/grain-core",
+    "crates/grain-overlay",
     "crates/grain-sdk",
     "crates/grain-tdt",
     "crates/grain-recall",
