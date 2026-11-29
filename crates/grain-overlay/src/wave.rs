@@ -143,6 +143,16 @@ impl WaveField {
         self.accumulated = 0.0;
     }
 
+    /// True when silence has fully settled: every bar is flat and still, so
+    /// another frame would render the exact same image.
+    pub fn is_at_rest(&self) -> bool {
+        const EPS: f64 = 1e-4;
+        self.level < EPS
+            && self.history.iter().all(|&h| h < EPS)
+            && self.bars.iter().all(|&b| b < EPS)
+            && self.velocity.iter().all(|&v| v.abs() < EPS)
+    }
+
     fn at(&self, back: usize) -> f64 {
         let newest = self.written.saturating_sub(1);
         let oldest = newest.saturating_sub(HISTORY - 1);
@@ -293,5 +303,17 @@ mod tests {
             field.advance(1.0 / 60.0, 0.0);
         }
         assert!(field.bars[BAR_COUNT / 2] < 0.05, "bars should settle near zero");
+    }
+
+    #[test]
+    fn wave_field_reports_rest_only_once_settled() {
+        let mut field = WaveField::new();
+        assert!(field.is_at_rest());
+        field.advance(1.0 / 60.0, 0.8);
+        assert!(!field.is_at_rest());
+        for _ in 0..600 {
+            field.advance(1.0 / 60.0, 0.0);
+        }
+        assert!(field.is_at_rest(), "ten seconds of silence must settle");
     }
 }

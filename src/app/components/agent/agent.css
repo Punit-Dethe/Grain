@@ -122,8 +122,7 @@ html[data-window="agent-panel"] body {
   opacity: 0;
 }
 
-.agent-notch.is-entering .agent-notch-header > *,
-.agent-notch.is-entering .agent-notch-voice {
+.agent-notch.is-entering .agent-notch-header > * {
   opacity: 0;
 }
 
@@ -152,9 +151,7 @@ html[data-window="agent-panel"] body {
 }
 
 .agent-notch[data-phase="working"] .agent-notch-header > *,
-.agent-notch[data-phase="working"] .agent-notch-voice,
-.agent-notch[data-phase="speaking"] .agent-notch-header > *,
-.agent-notch[data-phase="speaking"] .agent-notch-voice {
+.agent-notch[data-phase="speaking"] .agent-notch-header > * {
   opacity: 0;
   transition: opacity 120ms ease;
 }
@@ -378,11 +375,6 @@ html[data-window="agent-panel"] body {
   opacity: 1;
   transform: none;
   transition-delay: 90ms, 0ms;
-}
-
-/* Voice gradient indicator disabled for now. */
-.agent-notch-voice {
-  display: none;
 }
 
 .agent-notch-control,

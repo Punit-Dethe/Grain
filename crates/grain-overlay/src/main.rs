@@ -411,6 +411,9 @@ struct RuntimeState {
     slow_model_load: bool,
     amplitude: f32,
     wave: WaveField,
+    /// The waveform image on screen already shows the settled (silent) bars,
+    /// so the 60Hz loop can skip rasterizing identical frames.
+    wave_rest_drawn: bool,
     live_text: LiveTextTracker,
     last_session_id: u64,
     last_frame: Instant,
@@ -453,6 +456,7 @@ impl RuntimeState {
             slow_model_load: false,
             amplitude: 0.0,
             wave: WaveField::new(),
+            wave_rest_drawn: false,
             live_text: LiveTextTracker::new(),
             last_session_id: 0,
             last_frame: Instant::now(),
@@ -484,6 +488,7 @@ impl RuntimeState {
 
     fn reset_wave(&mut self) {
         self.wave.reset();
+        self.wave_rest_drawn = false;
         self.amplitude = 0.0;
     }
 
@@ -801,6 +806,7 @@ fn sync_ui(ui: &OverlayWindow, st: &mut RuntimeState) {
     if !busy {
         let img = st.build_wave_image();
         ui.set_wave_image(img);
+        st.wave_rest_drawn = st.wave.is_at_rest();
     }
     ui.set_shown(!st.hiding);
 }
@@ -883,8 +889,12 @@ fn update_timers(ui_weak: &slint::Weak<OverlayWindow>, state_rc: &Rc<RefCell<Run
                             0.0
                         };
                         st.wave.advance(dt, amp);
-                        let img = st.build_wave_image();
-                        ui.set_wave_image(img);
+                        let at_rest = st.wave.is_at_rest();
+                        if !(at_rest && st.wave_rest_drawn) {
+                            let img = st.build_wave_image();
+                            ui.set_wave_image(img);
+                            st.wave_rest_drawn = at_rest;
+                        }
                         if st.presentation.ready {
                             st.pulse_phase = (st.pulse_phase + dt as f32 / 1.9) % 1.0;
                             ui.set_pulse_phase(st.pulse_phase);
@@ -1009,8 +1019,6 @@ fn handle_host_message(
                 if !st.window_visible {
                     let _ = ui.show();
                     st.window_visible = true;
-                } else if let Some(p) = st.last_placement {
-                    apply_placement(ui, p);
                 }
             }
             schedule_slow_load_check(ui_weak, state_rc);
@@ -1531,13 +1539,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Wire user interaction callbacks back to host over stdout.
-    {
-        let st_rc = state_rc.clone();
-        ui.on_cancel_clicked(move || {
-            let _ = &st_rc;
-            send_action(&OverlayAction::Cancel);
-        });
-    }
+    ui.on_cancel_clicked(|| send_action(&OverlayAction::Cancel));
     {
         let ui_w = ui.as_weak();
         let st_rc = state_rc.clone();
@@ -1672,8 +1674,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             loop {
                 line.clear();
                 match locked.read_line(&mut line) {
-                    Ok(0) => {
-                        // Parent closed stdin -> exit cleanly.
+                    // Parent closed stdin, or the pipe broke / sent bad UTF-8:
+                    // exit either way, so no orphan worker outlives a dead channel.
+                    Ok(0) | Err(_) => {
                         let _ = tx.send(HostMessage::Shutdown);
                         let _ = slint::invoke_from_event_loop(|| {
                             DRAIN_FN.with(|slot| {
@@ -1702,7 +1705,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             });
                         }
                     }
-                    Err(_) => break,
                 }
             }
         });

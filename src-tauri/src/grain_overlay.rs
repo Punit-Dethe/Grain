@@ -289,14 +289,6 @@ fn publish(app: &AppHandle, value: &OverlayPresentation) {
     let _ = app.emit_to("recording_overlay", "grain-overlay-context", value);
 }
 
-fn publish_icon(app: &AppHandle, value: &OverlayPresentation, icon_rgba_b64: Option<&str>) {
-    if crate::grain_slint_overlay::is_active() {
-        crate::grain_slint_overlay::publish(value, icon_rgba_b64, true);
-        return;
-    }
-    let _ = app.emit_to("recording_overlay", "grain-overlay-context", value);
-}
-
 pub(crate) fn snapshot_for_native(app: &AppHandle) -> (OverlayPresentation, Option<String>) {
     let settings = crate::settings::get_settings(app);
     let Some(ctx) = app.try_state::<OverlayContext>() else {
@@ -306,45 +298,6 @@ pub(crate) fn snapshot_for_native(app: &AppHandle) -> (OverlayPresentation, Opti
     presentation.app_icon_enabled = settings.pill_show_app_icon;
     let icon_b64 = ctx.icon_rgba_b64.lock().unwrap().clone();
     (presentation, icon_b64)
-}
-
-pub(crate) fn update_stream_text_from_event(app: &AppHandle, committed: &str, tentative: &str) {
-    let handle = app.clone();
-    let committed = committed.to_string();
-    let tentative = tentative.to_string();
-    let _ = app.run_on_main_thread(move || {
-        let Some(ctx) = handle.try_state::<OverlayContext>() else {
-            return;
-        };
-        let mut value = ctx.presentation.lock().unwrap();
-        if value.visible && value.state == "streaming" {
-            value.committed = committed;
-            value.tentative = tentative;
-            publish(&handle, &value);
-        }
-    });
-}
-
-pub(crate) fn update_stream_phase_from_event(
-    app: &AppHandle,
-    working: bool,
-    work_kind: Option<&str>,
-) {
-    let handle = app.clone();
-    let work_kind = work_kind.map(str::to_owned);
-    let _ = app.run_on_main_thread(move || {
-        let Some(ctx) = handle.try_state::<OverlayContext>() else {
-            return;
-        };
-        let mut value = ctx.presentation.lock().unwrap();
-        if value.visible && value.state == "streaming" {
-            value.working = working;
-            if let Some(kind) = work_kind {
-                value.work_kind = kind;
-            }
-            publish(&handle, &value);
-        }
-    });
 }
 
 /// Called only after the recorder accepted the split; stale queued feedback
@@ -597,7 +550,9 @@ fn on_event_main(app: &AppHandle, event: &DaemonEvent) {
             DaemonEvent::PillIcon { rgba } => {
                 *ctx.icon_rgba_b64.lock().unwrap() = rgba.clone();
                 if crate::grain_slint_overlay::is_active() {
-                    publish_icon(app, &value, rgba.as_deref());
+                    // Carries the icon and the full state; skip the plain publish below.
+                    crate::grain_slint_overlay::publish(&value, rgba.as_deref(), true);
+                    return;
                 } else {
                     value.icon = rgba
                         .as_ref()

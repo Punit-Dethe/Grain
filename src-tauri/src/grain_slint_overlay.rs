@@ -10,7 +10,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -44,8 +44,15 @@ struct WorkerHandle {
 }
 
 static WORKER: OnceLock<Mutex<Option<WorkerHandle>>> = OnceLock::new();
-static NATIVE_AVAILABLE: AtomicBool = AtomicBool::new(false);
-static MISSING_LOGGED: AtomicBool = AtomicBool::new(false);
+/// Resolved once: every overlay hook asks `is_active()`, several per stream
+/// token, so a missing binary must not cost repeated filesystem probes.
+static BINARY: OnceLock<Option<PathBuf>> = OnceLock::new();
+/// Unexpected worker exits this run. After `MAX_CRASHES` the native overlay is retired
+/// for this run and Handy's WebView overlay takes over, instead of respawning
+/// a broken worker on every show.
+static CRASHES: AtomicU32 = AtomicU32::new(0);
+const MAX_CRASHES: u32 = 3;
+static RETIRED: AtomicBool = AtomicBool::new(false);
 /// True only while the dictation waveform is actively listening so audio
 /// callbacks never serialize or wake the worker during Agent/idle/offer states.
 static ACCEPT_MIC_LEVELS: AtomicBool = AtomicBool::new(false);
@@ -97,17 +104,25 @@ fn locate_binary() -> Option<PathBuf> {
     None
 }
 
+fn binary() -> Option<&'static PathBuf> {
+    BINARY
+        .get_or_init(|| {
+            let found = locate_binary();
+            if found.is_none() {
+                warn!(
+                    "[GRAIN] native Slint overlay binary ({OVERLAY_EXE}) not found; \
+                     falling back to WebView overlay"
+                );
+            }
+            found
+        })
+        .as_ref()
+}
+
 /// True when the native Slint dictation overlay binary is available on this
 /// installation (so Handy's WebView overlay path is bypassed).
 pub fn is_active() -> bool {
-    if NATIVE_AVAILABLE.load(Ordering::Relaxed) {
-        return true;
-    }
-    if locate_binary().is_some() {
-        NATIVE_AVAILABLE.store(true, Ordering::Relaxed);
-        return true;
-    }
-    false
+    !RETIRED.load(Ordering::Relaxed) && binary().is_some()
 }
 
 fn build_configure_message(app: &AppHandle) -> HostMessage {
@@ -120,23 +135,17 @@ fn build_configure_message(app: &AppHandle) -> HostMessage {
         edge,
         hide_compact_close: settings.pill_hide_close_button,
         agent_notch_autohide: settings.agent_notch_autohide,
-        strings: overlay_strings_for_locale(&settings.app_language),
+        strings: overlay_strings(),
     }
 }
 
 fn spawn_worker(app: &AppHandle) -> Option<WorkerHandle> {
-    let Some(bin) = locate_binary() else {
-        if !MISSING_LOGGED.swap(true, Ordering::Relaxed) {
-            warn!(
-                "[GRAIN] native Slint overlay binary ({OVERLAY_EXE}) not found; \
-                 falling back to WebView overlay"
-            );
-        }
+    if RETIRED.load(Ordering::Relaxed) {
         return None;
-    };
-    NATIVE_AVAILABLE.store(true, Ordering::Relaxed);
+    }
+    let bin = binary()?;
 
-    let mut cmd = Command::new(&bin);
+    let mut cmd = Command::new(bin);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -208,8 +217,7 @@ fn spawn_worker(app: &AppHandle) -> Option<WorkerHandle> {
         .ok();
 
     let _ = tx.try_send(build_configure_message(app));
-    info!("[GRAIN] native Slint dictation overlay started ({})", bin.display());
-    Some(WorkerHandle { tx, child })
+    info!("[GRAIN] native Slint dictation overlay started ({})", bin.display());    Some(WorkerHandle { tx, child })
 }
 
 fn handle_action(app: &AppHandle, action: OverlayAction) {
@@ -266,8 +274,18 @@ fn handle_action(app: &AppHandle, action: OverlayAction) {
 fn ensure_running_and_send(app: &AppHandle, msg: HostMessage) -> bool {
     let mut guard = worker_slot().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mut w) = *guard {
-        if w.child.try_wait().ok().flatten().is_some() {
+        if let Ok(Some(status)) = w.child.try_wait() {
+            // The host owns every normal exit (`shutdown` clears the slot
+            // first), so a worker found dead here crashed.
             *guard = None;
+            let crashes = CRASHES.fetch_add(1, Ordering::Relaxed) + 1;
+            warn!("[GRAIN] native Slint overlay exited unexpectedly ({status}), crash {crashes}");
+            if crashes >= MAX_CRASHES {
+                RETIRED.store(true, Ordering::Relaxed);
+                ACCEPT_MIC_LEVELS.store(false, Ordering::Relaxed);
+                warn!("[GRAIN] native Slint overlay retired for this run; using WebView overlay");
+                return false;
+            }
         }
     }
     if guard.is_none() {
@@ -415,11 +433,11 @@ pub fn show_notice(app: &AppHandle, notice: &Notice, state: &str, placement: Opt
     if !is_active() {
         return;
     }
-    if settings::get_settings(app).overlay_style == OverlayStyle::None {
+    let settings = settings::get_settings(app);
+    if settings.overlay_style == OverlayStyle::None {
         return;
     }
     ACCEPT_MIC_LEVELS.store(false, Ordering::Relaxed);
-    let settings = settings::get_settings(app);
     let tray_strings = crate::tray_i18n::get_tray_translations(Some(settings.app_language));
     let label = notice.code.tray_title(&tray_strings).to_string();
     let payload = OverlayStatePayload {
@@ -435,23 +453,6 @@ pub fn show_notice(app: &AppHandle, notice: &Notice, state: &str, placement: Opt
             state: payload,
         },
     );
-}
-
-/// Push updated live stream text directly (covers Handy's native streaming path
-/// as well as Grain's rolling path).
-pub fn on_stream_text(app: &AppHandle, committed: &str, tentative: &str) {
-    if !is_active() {
-        return;
-    }
-    crate::grain_overlay::update_stream_text_from_event(app, committed, tentative);
-}
-
-/// Push streaming working phase (`transcribing` / `polishing`).
-pub fn on_stream_phase(app: &AppHandle, working: bool, work_kind: Option<&str>) {
-    if !is_active() {
-        return;
-    }
-    crate::grain_overlay::update_stream_phase_from_event(app, working, work_kind);
 }
 
 /// Notify overlay of model load start/finish for the 2-second slow-load notice.

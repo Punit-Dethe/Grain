@@ -37,7 +37,6 @@ import { canvasSpec } from "./canvas/library";
 import { viewSummary, type ViewKind } from "./canvas/program";
 import { AgentHistory } from "./AgentHistory";
 import { AgentRecall } from "./AgentRecall";
-import { AgentVoiceFade } from "./AgentVoiceFade";
 import { CaptureWaveform } from "../../overlay/CaptureWaveform";
 import { AgentWorkingLabel } from "./AgentWorkingLabel";
 
@@ -1354,16 +1353,6 @@ export function AgentPanel() {
         }
         aria-label={t("agent.brand")}
       >
-        {!revealed && (
-          <AgentVoiceFade
-            active={
-              !!capture?.listening &&
-              !capture.working &&
-              !capture.speaking &&
-              !closing
-            }
-          />
-        )}
         {!revealed && <span className="agent-notch-work" aria-hidden />}
         {canOpenEarly && <span className="agent-notch-fill" aria-hidden />}
         {/* One header for both states: the compact status crossfades into the

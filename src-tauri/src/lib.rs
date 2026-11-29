@@ -677,46 +677,9 @@ fn initialize_core_logic(app_handle: &AppHandle) {
             }
         }
     });
-    // [GRAIN] Forward Handy's streaming text/phase events to the native Slint overlay
-    // without touching handy/managers/transcription.rs.
-    {
-        let handle = app_handle.clone();
-        app_handle.listen("stream-text-event", move |event| {
-            if let Ok(payload) =
-                serde_json::from_str::<managers::transcription::StreamTextEvent>(event.payload())
-            {
-                grain_slint_overlay::on_stream_text(
-                    &handle,
-                    &payload.committed,
-                    &payload.tentative,
-                );
-            }
-        });
-    }
-    {
-        let handle = app_handle.clone();
-        app_handle.listen("stream-phase-event", move |event| {
-            if let Ok(payload) =
-                serde_json::from_str::<managers::transcription::StreamPhaseEvent>(event.payload())
-            {
-                let working = matches!(
-                    payload.phase,
-                    managers::transcription::StreamPhase::Working
-                );
-                let kind = payload.kind.map(|k| match k {
-                    managers::transcription::StreamWorkKind::Transcribing => "transcribing",
-                    managers::transcription::StreamWorkKind::Polishing => "polishing",
-                });
-                grain_slint_overlay::on_stream_phase(&handle, working, kind);
-            }
-        });
-    }
-    {
-        let handle = app_handle.clone();
-        app_handle.listen("settings-changed", move |_| {
-            grain_slint_overlay::sync_config(&handle);
-        });
-    }
+    // [GRAIN] Stream text and working phase reach the native Slint overlay
+    // through grain_overlay's presentation (AsrStreamText / show_processing),
+    // which already checks the session; no stream-event listener is needed.
     // A download or delete can change what the language submenu offers (the
     // language detector arriving makes Auto usable).
     for event in ["model-download-complete", "model-deleted"] {
