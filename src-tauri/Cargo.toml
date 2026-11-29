@@ -1,7 +1,7 @@
 [package]
 # [GRAIN] Grain's own package name, version and description.
 name = "grain"
-version = "0.0.15"
+version = "0.0.16"
 description = "Grain"
 authors = ["cjpais"]
 edition = "2021"
