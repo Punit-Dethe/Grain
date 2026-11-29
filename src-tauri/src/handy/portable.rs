@@ -9,6 +9,8 @@ use std::sync::OnceLock;
 use tauri::Manager;
 
 static PORTABLE_DATA_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+// [GRAIN] No PREVIOUS_HF_HOME / previous_hf_home(): Grain has no pre-0.9.6
+// portable installs whose model downloads need recognising after an upgrade.
 
 /// Detect portable mode by looking for a `portable` marker file next to the exe.
 /// Must be called once at startup before Tauri initializes.
