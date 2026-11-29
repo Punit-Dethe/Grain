@@ -116,3 +116,6 @@ __pycache__/
 # Website repository (separate git repo)
 website/
 
+# Standalone Grain Pilot MCP repository (separate git repo)
+/grain-pilot/
+
