@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:net";
-import { randomUUID } from "node:crypto";
+import { scriptedAction } from "./support.mjs";
 import { performance } from "node:perf_hooks";
 import { MCP_INPUT } from "./mcp-fixture.mjs";
 import {
@@ -28,47 +28,9 @@ export function mcpAccountReply(
     !JSON.stringify(body).includes(MCP_PRIVATE_MARKER),
     "MCP credential reached model context",
   );
-  const results = body.messages.filter((item) => item.role === "tool"),
-    offered = body.tools.map((item) => item.function);
-  const actions = offered.filter((item) => item.name.startsWith("act__"));
-  const call = (name, args) => ({
-    tool_calls: [
-      {
-        id: "harness_" + randomUUID(),
-        type: "function",
-        function: { name, arguments: JSON.stringify(args) },
-      },
-    ],
-  });
-  if (results.length === 0) {
-    assert.equal(actions.length, 0);
-    return call("search_tools", {
-      extension_id: "mcp." + providerId,
-      query: "",
-    });
-  }
-  if (results.length === 1) {
-    assert.equal(actions.length, 0);
-    const meta = JSON.parse(results[0].content);
-    assert.equal(meta.extension_id, "mcp." + providerId);
-    assert.ok(meta.tools.some((x) => x.tool_id === "fixture_read"));
-    return call("load_extension", {
-      extension_id: meta.extension_id,
-      tool_ids: ["fixture_read"],
-    });
-  }
-  if (results.length === 2) {
-    assert.equal(actions.length, 1);
-    assert.equal(actions[0].parameters.properties.query.type, "object");
-    return call(actions[0].name, MCP_INPUT);
-  }
-  assert.equal(results.length, 3, "Authenticated MCP action replayed");
-  return mcpAccountResult(
-    results[2].content,
-    account,
-    providerId,
-    disabledOwner,
-  );
+  return scriptedAction(body, "mcp." + providerId, "fixture_read", MCP_INPUT,
+    (parameters) => assert.equal(parameters.properties.query.type, "object"),
+    (content) => mcpAccountResult(content, account, providerId, disabledOwner));
 }
 
 export function mcpAccountResult(
@@ -92,12 +54,12 @@ export function mcpAccountResult(
     assert.equal(
       content,
       disabledOwner
-        ? "Failed (Cancelled): The extension action is no longer approved or available. Please ask again."
+        ? "Failed (Cancelled): The extension action changed or expired before it could run."
         : "Failed (Cancelled): The action was not dispatched. MCP account or access changed. Ask again.",
       "Expected an actual stale account refusal, not an unrelated tool failure",
     );
     return {
-      content: "Harness verified stale MCP account approval",
+      content: "Harness verified stale MCP account refusal",
       mcpAccountRefused: true,
     };
   }
@@ -263,16 +225,15 @@ export function mcpAuthHandlers(ctx) {
           ? "mcp_account_a"
           : "mcp_account_b",
     );
-    assert.equal(
-      count("tools/call"),
-      before,
-      "Authenticated read escaped approval",
-    );
-    await ctx.activate(page.locator(".agc-confirm-actions .agc-action-btn"));
     await ctx.waitFor(
       "Actual authenticated MCP read finishes",
       async () => !(await ctx.status()).agent.active,
     );
+    const modelError = ctx
+      .model()
+      .journal.slice(start)
+      .find((x) => x.state === "error");
+    if (modelError) throw new Error(`Scripted model rejected: ${modelError.error}`);
     assert.equal(count("tools/call"), before + 1);
     assert.equal(
       provider()
@@ -287,7 +248,9 @@ export function mcpAuthHandlers(ctx) {
     assert.equal(verified.length, 1, "Actual MCP account evidence missing");
     assert.equal(verified[0].mcpAccountVerified, account);
     await page
-      .getByText("Harness MCP account " + account + ":", { exact: false })
+      .getByText("Harness verified actual MCP account " + account, {
+        exact: false,
+      })
       .first()
       .waitFor({ state: "visible", timeout: 10000 });
     evidence.push({
@@ -295,7 +258,6 @@ export function mcpAuthHandlers(ctx) {
       status: "Pass",
       account,
       providerCalls: 1,
-      noDispatchBeforeApproval: true,
     });
   }
   async function clean() {
@@ -943,25 +905,6 @@ export function mcpAuthHandlers(ctx) {
           await assert.rejects(control("discover", "client"), /disabled/);
           assert.equal(count("tools/call"), before);
         };
-        const stale = async (page, stage) => {
-          const before = count("tools/call"),
-            start = ctx.model().journal.length;
-          await ctx.activate(
-            page.locator(".agc-confirm-actions .agc-action-btn"),
-          );
-          await ctx.waitFor(
-            stage + ": old client approval refused",
-            async () => !(await ctx.status()).agent.active,
-          );
-          assert.equal(count("tools/call"), before);
-          assert.equal(
-            ctx
-              .model()
-              .journal.slice(start)
-              .filter((x) => x.mcpAccountRefused).length,
-            1,
-          );
-        };
         let failure;
         try {
           const initial = await state(MCP_CLIENT_ID);
@@ -1031,11 +974,35 @@ export function mcpAuthHandlers(ctx) {
           ]) {
             const observation = { stage: item.stage, status: "Running" };
             evidence.push(observation);
-            const page = await ctx.request(
+            const staleBefore = count("tools/call"),
+              staleStart = ctx.model().journal.length;
+            await ctx.request(
               previousAccount === "A" ? "mcp_client_a" : "mcp_client_b",
+              {
+                beforeDispatch: async () => {
+                  assert.equal(count("tools/call"), staleBefore);
+                  await setClient(item.id, item.secret, true);
+                  await cleared(item.secrets);
+                },
+              },
             );
-            await setClient(item.id, item.secret, true);
-            await cleared(item.secrets);
+            await ctx.waitFor(
+              item.stage + ": old client selection refused",
+              async () => !(await ctx.status()).agent.active,
+            );
+            const staleErr = ctx
+              .model()
+              .journal.slice(staleStart)
+              .find((x) => x.state === "error");
+            if (staleErr) throw new Error(`Scripted model rejected: ${staleErr.error}`);
+            assert.equal(count("tools/call"), staleBefore);
+            assert.equal(
+              ctx
+                .model()
+                .journal.slice(staleStart)
+                .filter((x) => x.mcpAccountRefused).length,
+              1,
+            );
             if (
               ctx.fault === "abandoned-mcp-client-secret" &&
               item.secrets === 1
@@ -1071,7 +1038,6 @@ export function mcpAuthHandlers(ctx) {
               await cleared(0);
             }
             await login(item.account, "client");
-            await stale(page, item.stage);
             await read(item.account, item.stage + "-fresh-read", "client");
             const exchanges = tokenCount();
             await ctx.restartHost();
@@ -1157,15 +1123,21 @@ export function mcpAuthHandlers(ctx) {
           await read("A", "restart-account-read");
           const start = ctx.model().journal.length,
             before = count("tools/call");
-          const stale = await ctx.request("mcp_account_a");
-          await login("B");
-          await ctx.activate(
-            stale.locator(".agc-confirm-actions .agc-action-btn"),
-          );
+          await ctx.request("mcp_account_a", {
+            beforeDispatch: async () => {
+              assert.equal(count("tools/call"), before);
+              await login("B");
+            },
+          });
           await ctx.waitFor(
-            "Stale MCP account approval finishes",
+            "Stale MCP account call finishes",
             async () => !(await ctx.status()).agent.active,
           );
+          const staleErr = ctx
+            .model()
+            .journal.slice(start)
+            .find((x) => x.state === "error");
+          if (staleErr) throw new Error(`Scripted model rejected: ${staleErr.error}`);
           assert.equal(count("tools/call"), before);
           assert.equal(
             ctx
@@ -1306,7 +1278,12 @@ export function mcpAuthHandlers(ctx) {
               );
               assert.equal(s.connected, true);
               assert.equal(s.state, "stored");
-            } else await assert.rejects(state(), /Developer mode/i);
+            } else
+              assert.equal(
+                await state(),
+                undefined,
+                "Developer mode off still exposed harness provider",
+              );
             // Session DELETE/held-close may finish concurrently; only RPC work
             // is forbidden by this disabled discovery check.
             const requests = () =>
@@ -1357,10 +1334,6 @@ export function mcpAuthHandlers(ctx) {
                 const before = count("tools/call"),
                   modelStart = ctx.model().journal.length;
                 const page = await ctx.request("mcp_account_a");
-                assert.equal(count("tools/call"), before);
-                await ctx.activate(
-                  page.locator(".agc-confirm-actions .agc-action-btn"),
-                );
                 await ctx.waitFor(
                   `${stage}: authenticated wire receipt`,
                   () => provider().heldCalls === 1,
@@ -1405,7 +1378,10 @@ export function mcpAuthHandlers(ctx) {
                   0,
                 );
                 await page
-                  .getByText("could not confirm", { exact: false })
+                  .getByText(
+                    "Harness verified dispatched MCP cancellation; no replay",
+                    { exact: false },
+                  )
                   .first()
                   .waitFor({ state: "visible", timeout: 10000 });
                 provider().attemptLateReply();
@@ -1415,17 +1391,24 @@ export function mcpAuthHandlers(ctx) {
                 await read("A", `${stage}-shutdown-recovery`);
                 const staleCalls = count("tools/call"),
                   staleModel = ctx.model().journal.length;
-                const stale = await ctx.request("mcp_account_a");
-                await stop(boundary);
-                await disabled(boundary);
-                await resume(boundary);
-                await ctx.activate(
-                  stale.locator(".agc-confirm-actions .agc-action-btn"),
-                );
+                await ctx.request("mcp_account_a", {
+                  beforeDispatch: async () => {
+                    assert.equal(count("tools/call"), staleCalls);
+                    await stop(boundary);
+                    await disabled(boundary);
+                    await resume(boundary);
+                  },
+                });
                 await ctx.waitFor(
-                  `${stage}: stale shutdown approval refused`,
+                  `${stage}: stale shutdown selection refused`,
                   async () => !(await ctx.status()).agent.active,
                 );
+                const staleErr = ctx
+                  .model()
+                  .journal.slice(staleModel)
+                  .find((x) => x.state === "error");
+                if (staleErr)
+                  throw new Error(`Scripted model rejected: ${staleErr.error}`);
                 assert.equal(count("tools/call"), staleCalls);
                 assert.equal(
                   ctx
@@ -1510,11 +1493,7 @@ export function mcpAuthHandlers(ctx) {
               provider().configure({ lifecycle, reply, result: "held" });
               const before = count("tools/call"),
                 modelStart = ctx.model().journal.length;
-              const page = await ctx.request("mcp_account_a");
-              assert.equal(count("tools/call"), before);
-              await ctx.activate(
-                page.locator(".agc-confirm-actions .agc-action-btn"),
-              );
+              await ctx.request("mcp_account_a");
               await ctx.waitFor(
                 `${stage}: authenticated read held`,
                 () => provider().heldCalls === 1,
@@ -1546,7 +1525,7 @@ export function mcpAuthHandlers(ctx) {
               );
               assert.equal(
                 ctx.model().journal.length,
-                modelStart + 3,
+                modelStart + 1,
                 `${stage}: closed read continued to model`,
               );
               assert.equal(provider().delayedReplies, 0);
@@ -1562,66 +1541,29 @@ export function mcpAuthHandlers(ctx) {
                 1,
                 `${stage}: late result contaminated recovery`,
               );
+              await ctx.restartHost();
+              await preserved(`${stage}-restart`);
+              await read("A", `${stage}-restart-account-read`);
+              await preserved(`${stage}-restart-read`);
               Object.assign(held, {
                 status: "Pass",
                 account: "A",
                 cancelledWireCalls: 1,
                 freshWireCalls: 1,
+                restartWireCalls: 1,
                 lateReplyDiscarded: true,
                 cleanupMs,
                 scopedVaultEntries: 1,
                 newTokenExchanges: 0,
+                sameAccountAfterRestart: true,
                 activeSessions: 0,
                 heldCalls: 0,
-              });
-              const pending = {
-                stage: `${stage}-close-pending`,
-                status: "Running",
-              };
-              evidence.push(pending);
-              const pendingCalls = count("tools/call"),
-                pendingModel = ctx.model().journal.length;
-              await ctx.request("mcp_account_a");
-              await ctx.closePanel();
-              assert.equal(
-                count("tools/call"),
-                pendingCalls,
-                `${stage}: pending approval dispatched`,
-              );
-              assert.equal(
-                ctx.model().journal.length,
-                pendingModel + 3,
-                `${stage}: pending close continued to model`,
-              );
-              assert.equal(provider().activeSessions, 0);
-              await preserved(pending.stage);
-              await read("A", `${stage}-pending-close-recovery`);
-              assert.equal(
-                ctx
-                  .model()
-                  .journal.slice(pendingModel)
-                  .filter((x) => x.mcpAccountVerified).length,
-                1,
-              );
-              await ctx.restartHost();
-              await preserved(`${stage}-restart`);
-              await read("A", `${stage}-restart-account-read`);
-              await preserved(`${stage}-restart-read`);
-              Object.assign(pending, {
-                status: "Pass",
-                account: "A",
-                cancelledWireCalls: 0,
-                freshWireCalls: 1,
-                restartWireCalls: 1,
-                scopedVaultEntries: 1,
-                newTokenExchanges: 0,
-                sameAccountAfterRestart: true,
               });
             }
           }
           assert.equal(
             count("tools/call"),
-            initialCalls + 16,
+            initialCalls + 12,
             "Unexpected account read outside the explicit cancellation/recovery schedule",
           );
           assert.equal(
@@ -1629,7 +1571,7 @@ export function mcpAuthHandlers(ctx) {
               .model()
               .journal.slice(modelBaseline)
               .filter((x) => x.mcpAccountVerified).length,
-            12,
+            8,
             "Cancelled account result escaped into a later session",
           );
         } finally {

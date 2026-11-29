@@ -1,6 +1,6 @@
 // Opt-in public service acceptance. Fixed repository, actual Grain/SDK, no account.
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { scriptedAction } from "./support.mjs";
 export const LIVE_ENDPOINT = "https://mcp.deepwiki.com/mcp";
 export const LIVE_REPOSITORY = "modelcontextprotocol/rust-sdk";
 const EXTENSION = "mcp.grain-harness";
@@ -21,115 +21,83 @@ export function liveReply(body, requested) {
       mcpLiveUnavailable: true,
     };
   }
-  const actions = offered.filter((item) => item.name.startsWith("act__"));
+  if (
+    results.length === 1 &&
+    !results[0].content.startsWith("{") &&
+    /disabled|enabled directory/.test(results[0].content)
+  ) {
+    return {
+      content: "Harness verified disabled live MCP refusal",
+      mcpLiveUnavailable: true,
+    };
+  }
   const large = requested === "mcp_live_large";
   const selected = large ? "read_wiki_contents" : "read_wiki_structure";
-  const call = (name, args) => {
-    assert.ok(offered.some((item) => item.name === name));
-    return {
-      tool_calls: [
-        {
-          id: "harness_" + randomUUID(),
-          type: "function",
-          function: { name, arguments: JSON.stringify(args) },
-        },
-      ],
-    };
-  };
-  if (results.length === 0) {
-    assert.equal(actions.length, 0);
-    return call("search_tools", { extension_id: EXTENSION, query: "" });
-  }
-  if (results.length === 1) {
-    assert.equal(actions.length, 0);
-    const content = results[0].content;
-    if (
-      !content.startsWith("{") &&
-      /disabled|enabled directory/.test(content)
-    ) {
+  return scriptedAction(
+    body,
+    EXTENSION,
+    selected,
+    { repoName: LIVE_REPOSITORY },
+    (parameters) => assert.equal(parameters.properties.repoName.type, "string"),
+    (content) => {
+      if (content.startsWith("Failed (")) {
+        return {
+          content: "Harness verified stale live MCP refusal",
+          mcpLiveRefused: true,
+        };
+      }
+      const bytes = Buffer.byteLength(content, "utf8");
+      assert.ok(
+        bytes <= 16 * 1024,
+        "Live result exceeded the production preview bound",
+      );
+      assert.ok(!content.includes("\ufffd"), "Live preview broke UTF-8");
+      const truncated = content.includes(
+        "[Result truncated: some text or structured data was omitted.]",
+      );
+      const unknown = content.startsWith(
+        "Outcome unknown — do not claim it succeeded: ",
+      );
+      if (large && unknown) {
+        return {
+          content: "Harness verified bounded live MCP unknown outcome",
+          mcpLiveVerified: { kind: "large-unknown", bytes, truncated: false },
+        };
+      }
+      assert.ok(
+        content.startsWith(PREFIX),
+        "No genuine live MCP result reached the model",
+      );
+      if (large) {
+        assert.ok(
+          truncated,
+          "Live full documentation did not exercise a large bounded preview",
+        );
+        assert.ok(content.length > 1000, "Empty live documentation result");
+      } else {
+        assert.ok(
+          content.startsWith(
+            PREFIX + "Available pages for " + LIVE_REPOSITORY + ":",
+          ),
+          "Live result did not identify the fixed public repository",
+        );
+        assert.ok(
+          content.includes("Overview") && content.includes("Transport"),
+          "Live structure lacked real documentation topics",
+        );
+      }
       return {
-        content: "Harness verified disabled live MCP refusal",
-        mcpLiveUnavailable: true,
+        content:
+          "Harness verified live MCP " +
+          (large ? "large documentation" : "structure"),
+        mcpLiveVerified: {
+          kind: large ? "large-preview" : "structure",
+          bytes,
+          truncated,
+        },
       };
-    }
-    const metadata = JSON.parse(content);
-    assert.equal(metadata.extension_id, EXTENSION);
-    assert.ok(
-      metadata.tools.some((item) => item.tool_id === selected),
-      "Live provider did not expose the required safe read",
-    );
-    return call("load_extension", {
-      extension_id: EXTENSION,
-      tool_ids: [selected],
-    });
-  }
-  if (results.length === 2) {
-    assert.equal(
-      actions.length,
-      1,
-      "Selective live loading exposed other schemas",
-    );
-    assert.equal(actions[0].parameters.properties.repoName.type, "string");
-    return call(actions[0].name, { repoName: LIVE_REPOSITORY });
-  }
-  assert.equal(results.length, 3, "Live read was replayed");
-  const content = results[2].content;
-  if (content.startsWith("Failed (")) {
-    return {
-      content: "Harness verified stale live MCP refusal",
-      mcpLiveRefused: true,
-    };
-  }
-  const bytes = Buffer.byteLength(content, "utf8");
-  assert.ok(
-    bytes <= 16 * 1024,
-    "Live result exceeded the production preview bound",
-  );
-  assert.ok(!content.includes("\ufffd"), "Live preview broke UTF-8");
-  const truncated = content.includes(
-    "[Result truncated: some text or structured data was omitted.]",
-  );
-  const unknown = content.startsWith(
-    "Outcome unknown — do not claim it succeeded: ",
-  );
-  if (large && unknown) {
-    return {
-      content: "Harness verified bounded live MCP unknown outcome",
-      mcpLiveVerified: { kind: "large-unknown", bytes, truncated: false },
-    };
-  }
-  assert.ok(
-    content.startsWith(PREFIX),
-    "No genuine live MCP result reached the model",
-  );
-  if (large) {
-    assert.ok(
-      truncated,
-      "Live full documentation did not exercise a large bounded preview",
-    );
-    assert.ok(content.length > 1000, "Empty live documentation result");
-  } else {
-    assert.ok(
-      content.startsWith(
-        PREFIX + "Available pages for " + LIVE_REPOSITORY + ":",
-      ),
-      "Live result did not identify the fixed public repository",
-    );
-    assert.ok(
-      content.includes("Overview") && content.includes("Transport"),
-      "Live structure lacked real documentation topics",
-    );
-  }
-  return {
-    content:
-      "Harness verified live MCP " +
-      (large ? "large documentation" : "structure"),
-    mcpLiveVerified: {
-      kind: large ? "large-preview" : "structure",
-      bytes,
-      truncated,
     },
-  };
+  );
 }
 
 export function verifyLiveModel(entries, large) {
@@ -172,17 +140,16 @@ export function liveHandlers(ctx) {
     const before = (await attempts()).length,
       start = ctx.model().journal.length;
     const page = await ctx.request(large ? "mcp_live_large" : "mcp_live_read");
-    assert.equal(
-      (await attempts()).length,
-      before,
-      "Live tool escaped actual approval",
-    );
-    await ctx.activate(page.locator(".agc-confirm-actions .agc-action-btn"));
     await ctx.waitFor(
       "Actual live MCP read finishes",
       async () => !(await ctx.status()).agent.active,
       { timeoutMs: 55000 },
     );
+    const modelError = ctx
+      .model()
+      .journal.slice(start)
+      .find((item) => item.state === "error");
+    if (modelError) throw new Error(`Scripted model rejected: ${modelError.error}`);
     const after = await attempts();
     assert.equal(
       after.length,
@@ -203,10 +170,10 @@ export function liveHandlers(ctx) {
     await page
       .getByText(
         large && result.kind === "large-unknown"
-          ? "could not confirm"
+          ? "Harness verified bounded live MCP unknown outcome"
           : large
-            ? "Result truncated"
-            : "Available pages for " + LIVE_REPOSITORY,
+            ? "Harness verified live MCP large documentation"
+            : "Harness verified live MCP structure",
         { exact: false },
       )
       .first()
@@ -218,7 +185,6 @@ export function liveHandlers(ctx) {
     Object.assign(observation, {
       status: "Pass",
       backendAttempts: 1,
-      approvalRequired: true,
       result,
     });
   }
@@ -258,15 +224,21 @@ export function liveHandlers(ctx) {
           await read("live-read");
           const before = (await attempts()).length,
             start = ctx.model().journal.length;
-          const page = await ctx.request("mcp_live_read");
-          await control("disable");
-          await ctx.activate(
-            page.locator(".agc-confirm-actions .agc-action-btn"),
-          );
+          await ctx.request("mcp_live_read", {
+            beforeDispatch: async () => {
+              assert.equal((await attempts()).length, before);
+              await control("disable");
+            },
+          });
           await ctx.waitFor(
-            "Disabled live approval refuses",
+            "Disabled live call refuses",
             async () => !(await ctx.status()).agent.active,
           );
+          const staleErr = ctx
+            .model()
+            .journal.slice(start)
+            .find((item) => item.state === "error");
+          if (staleErr) throw new Error(`Scripted model rejected: ${staleErr.error}`);
           assert.equal((await attempts()).length, before);
           assert.equal(
             ctx

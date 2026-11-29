@@ -7,10 +7,10 @@ tests cannot cover. The configured MCP suites cover custom connections.
 
 Build with `pwsh -NoProfile -File tests/agent-harness/build.ps1`. Use
 `node tests/agent-harness/run.mjs --list` for the current scenario inventory.
-The `smoke`, `mcp-agent-workflows`, `mcp-configured`, and
-`mcp-configured-runtime` suites cover the MCP-only cutover. The controlled TLS
-fixtures need Python with `cryptography` on `PATH`. Older MCP model fixtures
-that still wait for manual approval require adaptation to automatic dispatch.
+The `smoke`, `mcp-agent-workflows`, `mcp-configured`,
+`mcp-configured-runtime`, and `mcp-configured-auth` suites cover the MCP-only
+cutover. The controlled TLS fixtures need Python with `cryptography` on `PATH`.
+All scripted MCP fixtures use automatic dispatch and time-of-use revalidation.
 
 ## Quick start on Windows
 
@@ -231,7 +231,7 @@ node tests/agent-harness/run.mjs --scenario mcp.response-preview --fault short-m
 | `mcp.mixed-catalog`      | Supported/excluded schemas, excluded selection with zero dispatch, empty supported catalog, repeated cursor and changed-approval refusal.                                                                                                                         |
 | `mcp.response-preview`   | Multi-byte text/large structured data, bounded model preview, distinct model/UI omission notices and fresh recovery in JSON/SSE.                                                                                                                                  |
 | `mcp.transport-bounds`   | Twelve named lifecycle/overflow/drop variants: declared/chunked JSON, SSE data/small comments, error body and lost reply. Honest unknown result, one call, no replay and fresh read after each.                                                                   |
-| `mcp.close-cancellation` | Four approved held calls, actual panel close/HTTP disconnect/session cleanup, attempted late reply, fresh result isolation; two pending-approval closes never dispatch.                                                                                           |
+| `mcp.close-cancellation` | Four held calls, actual panel close/HTTP disconnect/session cleanup, attempted late reply, and fresh result isolation.                                                                                                                                            |
 | `mcp.catalog-budgets`    | Twenty-four lifecycle/framing/limit combinations: management Test and actual Agent independently refuse tool counts, rejected-definition duplicates, cursor/page limits, aggregate metadata and received bytes; zero action exposure/dispatch and fresh recovery. |
 | `mcp.http-deadline`      | Four real 45-second approved-call timeouts; unknown result, one call, measured duration, response/session release, discarded late reply and fresh recovery.                                                                                                       |
 | `mcp.discovery-deadline` | Modern/SSE and legacy/JSON each finish two 35-second pages, then stop the third at the real 90-second absolute deadline; no tool dispatch, no retained delay timer/session and fresh recovery.                                                                    |
@@ -290,7 +290,7 @@ Each read asserts one wire call to its selected provider, zero calls to the othe
 | `mcp.auth-fixture`              | Actual A/B grants, selected nested read, no call before approval, exact account/result, old A generation refusal with zero calls, actual A/B restarts and disconnect.                                                                                                                |
 | `mcp.auth-denied-cancelled`     | Denied callback and real Cancel sign-in command finish with zero exchange/grant, immediately reusable exact callback ports, then fresh approved A/B reads.                                                                                                                           |
 | `mcp.auth-late-callback`        | Cancel sign-in, Disable and Developer Mode off each refuse the issued old redirect, with no exchange/grant/resurrection after actual restart; new B login/read/restart succeeds.                                                                                                     |
-| `mcp.auth-close-cancellation`   | Modern/legacy crossed with JSON/SSE: actual approved held read and pending approval close; bounded local cleanup, late result refusal, preserved scoped grant/enablement and exact fresh/restart account A reads without new authorization.                                          |
+| `mcp.auth-close-cancellation`   | Modern/legacy crossed with JSON/SSE: actual held read close; bounded local cleanup, late result refusal, preserved scoped grant/enablement and exact fresh/restart account A reads without new authorization.                                                                        |
 | `mcp.auth-shutdown`             | Provider Disable and Developer Mode off each cross modern/legacy JSON/SSE: actual held receipt, bounded unknown outcome/UI, no replay, session deletion, disabled discovery refusal, preserved grant, stale confirmation refusal and fresh/restart A reads without signing in again. |
 | `mcp.auth-client-configuration` | Empty-secret public and actual confidential login; public ID change, same-ID secret rotation/removal invalidate old grants/approvals; unsupported missing secret refuses, fresh/restart A/B reads recover with exact scopes and no DCR.                                              |
 

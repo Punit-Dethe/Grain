@@ -152,13 +152,15 @@ export function mcpIndependenceHandlers(ctx) {
       peerBefore = calls(other).length,
       modelStart = ctx.model().journal.length;
     const page = await ctx.request(def.instruction);
-    assert.equal(calls(target).length, before, "Read escaped actual approval");
-    assert.equal(calls(other).length, peerBefore);
-    await ctx.activate(page.locator(".agc-confirm-actions .agc-action-btn"));
     await ctx.waitFor(
       "Independent provider read completes",
       async () => !(await ctx.status()).agent.active,
     );
+    const modelError = ctx
+      .model()
+      .journal.slice(modelStart)
+      .find((x) => x.state === "error");
+    if (modelError) throw new Error(`Scripted model rejected: ${modelError.error}`);
     verifyProviderRead(
       calls(target).slice(before),
       calls(other).slice(peerBefore),
@@ -170,13 +172,15 @@ export function mcpIndependenceHandlers(ctx) {
       def.id,
     );
     await page
-      .getByText("Harness MCP account " + def.account + ":", { exact: false })
+      .getByText("Harness verified actual MCP account " + def.account, {
+        exact: false,
+      })
       .first()
       .waitFor({ state: "visible", timeout: 10000 });
     note(stage, {
       provider: def.id,
       account: def.account,
-      approvedCalls: 1,
+      wireCalls: 1,
       otherProviderCalls: 0,
     });
   }
@@ -421,18 +425,27 @@ export function mcpIndependenceHandlers(ctx) {
           assert.deepEqual([exchanges("account"), exchanges("peer")], counts);
           const before = [calls("account").length, calls("peer").length],
             start = ctx.model().journal.length;
-          const stale = await ctx.request("mcp_disabled_owner");
-          await control("disable", "account");
-          assert.equal((await state("account")).enabled, false);
-          assert.equal((await state("account")).connected, true);
-          assert.equal((await state("peer")).enabled, true);
-          await ctx.activate(
-            stale.locator(".agc-confirm-actions .agc-action-btn"),
-          );
+          await ctx.request("mcp_disabled_owner", {
+            beforeDispatch: async () => {
+              assert.deepEqual(
+                [calls("account").length, calls("peer").length],
+                before,
+              );
+              await control("disable", "account");
+              assert.equal((await state("account")).enabled, false);
+              assert.equal((await state("account")).connected, true);
+              assert.equal((await state("peer")).enabled, true);
+            },
+          });
           await ctx.waitFor(
-            "Disabled owner's stale approval refused",
+            "Disabled owner's stale call refused",
             async () => !(await ctx.status()).agent.active,
           );
+          const staleErr = ctx
+            .model()
+            .journal.slice(start)
+            .find((x) => x.state === "error");
+          if (staleErr) throw new Error(`Scripted model rejected: ${staleErr.error}`);
           assert.deepEqual(
             [calls("account").length, calls("peer").length],
             before,

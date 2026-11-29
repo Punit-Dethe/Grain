@@ -76,7 +76,7 @@ export function configuredMcpHandlers(ctx) {
           });
           const form = page.getByRole("form", { name: /MCP connection/ });
           const panel = page.getByRole("region", {
-            name: "Your MCP connections",
+            name: "Custom MCP servers",
           });
           const focused = (locator) =>
             locator.and(page.locator(":focus")).waitFor();
