@@ -810,11 +810,13 @@ fn update_overlay_position_on_main(app_handle: &AppHandle) {
     // [GRAIN] Sync placement and edge config to the native Slint overlay.
     if crate::grain_slint_overlay::is_active() {
         crate::grain_slint_overlay::sync_config(app_handle);
-        let state = if OVERLAY_SESSION_LIVE.load(Ordering::SeqCst) {
-            "streaming"
-        } else {
-            "recording"
-        };
+        let state = crate::grain_overlay::active_confirmation_state(app_handle).unwrap_or(
+            if OVERLAY_SESSION_LIVE.load(Ordering::SeqCst) {
+                "streaming"
+            } else {
+                "recording"
+            },
+        );
         if let Some(placement) = compute_overlay_placement(app_handle, state) {
             crate::grain_slint_overlay::update_placement(placement);
         }

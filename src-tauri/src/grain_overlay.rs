@@ -103,6 +103,16 @@ pub(crate) fn confirmation_dimensions(state: &str) -> Option<(f64, f64)> {
     matches!(state, "dictionary" | "copy").then_some((400.0, 176.0))
 }
 
+pub(crate) fn active_confirmation_state(app: &AppHandle) -> Option<&'static str> {
+    let ctx = app.try_state::<OverlayContext>()?;
+    let value = ctx.presentation.lock().unwrap();
+    match value.state.as_str() {
+        "dictionary" => Some("dictionary"),
+        "copy" => Some("copy"),
+        _ => None,
+    }
+}
+
 #[cfg(windows)]
 pub(crate) fn active_confirmation_dimensions(app: &AppHandle) -> Option<(f64, f64)> {
     let ctx = app.try_state::<OverlayContext>()?;

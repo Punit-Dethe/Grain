@@ -254,8 +254,7 @@ fn sync_ui(ui: &OverlayWindow, st: &mut RuntimeState) {
     // 2. Clipboard offer or status notice
     // 3. Streaming dictation panel
     // 4. Compact dictation / transcribing / processing pill
-    if p.visible && p.dictionary.is_some() && p.clipboard_offer.is_none() {
-        let dict = p.dictionary.as_ref().unwrap();
+    if let Some(dict) = p.dictionary.as_ref().filter(|_| p.visible && p.clipboard_offer.is_none()) {
         let next_offer = Some(ActiveOffer::Dictionary(dict.id));
         if st.active_offer != next_offer {
             st.active_offer = next_offer;
@@ -280,8 +279,8 @@ fn sync_ui(ui: &OverlayWindow, st: &mut RuntimeState) {
         ui.set_dict_corrected(SharedString::from(&dict.corrected));
         ui.set_offer_busy(st.offer_busy);
         ui.set_offer_has_countdown(dict.remaining_ms.is_some());
-        if st.countdown_started.is_some() && st.countdown_total_ms > 0 {
-            let elapsed = st.countdown_started.unwrap().elapsed().as_millis() as f32;
+        if let Some(started) = st.countdown_started.filter(|_| st.countdown_total_ms > 0) {
+            let elapsed = started.elapsed().as_millis() as f32;
             let prog = (1.0 - elapsed / st.countdown_total_ms as f32).clamp(0.0, 1.0);
             ui.set_countdown_progress(prog);
         } else {
@@ -310,8 +309,8 @@ fn sync_ui(ui: &OverlayWindow, st: &mut RuntimeState) {
         ui.set_offer_decline(SharedString::from(&st.strings.clipboard_decline));
         ui.set_offer_busy(st.offer_busy);
         ui.set_offer_has_countdown(true);
-        if st.countdown_started.is_some() && st.countdown_total_ms > 0 {
-            let elapsed = st.countdown_started.unwrap().elapsed().as_millis() as f32;
+        if let Some(started) = st.countdown_started.filter(|_| st.countdown_total_ms > 0) {
+            let elapsed = started.elapsed().as_millis() as f32;
             let prog = (1.0 - elapsed / st.countdown_total_ms as f32).clamp(0.0, 1.0);
             ui.set_countdown_progress(prog);
         }
@@ -541,7 +540,8 @@ fn handle_host_message(
                 st.hide_timer.stop();
                 st.hiding = false;
 
-                let is_new_capture = state.session_id != st.last_session_id
+                let is_new_capture = state.session_id != 0
+                    && state.session_id != st.last_session_id
                     && matches!(state.state.as_str(), "recording" | "streaming");
                 if is_new_capture || !st.window_visible {
                     st.last_session_id = state.session_id;
@@ -570,13 +570,16 @@ fn handle_host_message(
             {
                 let mut st = state_rc.borrow_mut();
                 let was_streaming = st.presentation.state == "streaming";
-                if state.session_id != st.last_session_id
+                if state.session_id != 0
+                    && state.session_id != st.last_session_id
                     && matches!(state.state.as_str(), "recording" | "streaming")
                 {
+                    if st.last_session_id != 0 {
+                        st.reset_wave();
+                        st.elapsed_secs = 0;
+                        st.caret_on = true;
+                    }
                     st.last_session_id = state.session_id;
-                    st.reset_wave();
-                    st.elapsed_secs = 0;
-                    st.caret_on = true;
                 }
                 st.presentation = state;
                 became_streaming = !was_streaming && st.presentation.state == "streaming";
@@ -665,6 +668,9 @@ fn handle_host_message(
                     st.reset_wave();
                     st.presentation.committed = String::new();
                     st.presentation.tentative = String::new();
+                    st.presentation.notice = None;
+                    st.presentation.dictionary = None;
+                    st.presentation.clipboard_offer = None;
                     ui.set_mode(SharedString::from("hidden"));
                 },
             );
@@ -719,20 +725,6 @@ fn configure_platform() -> Result<(), Box<dyn std::error::Error>> {
 
 /// Optional standalone demo mode (`grain-overlay --demo`) for local visual and RAM testing.
 fn run_demo_thread(ui_weak: slint::Weak<OverlayWindow>, state_rc: Rc<RefCell<RuntimeState>>) {
-    let ui_w = ui_weak.clone();
-    std::thread::spawn(move || {
-        let dispatch = |msg: HostMessage| {
-            let ui_w = ui_w.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = ui_w.upgrade() {
-                    // Demo uses a global hook via callback below.
-                    let _ = (ui, msg);
-                }
-            });
-        };
-        let _ = dispatch;
-    });
-
     // Drive demo stages directly with Slint timers on the UI thread (zero cross-thread state).
     let stage = Rc::new(RefCell::new(0usize));
     let timer = Box::leak(Box::new(Timer::default()));

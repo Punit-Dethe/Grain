@@ -282,11 +282,13 @@ export component OverlayWindow inherits Window {
             animate opacity { duration: 260ms; easing: ease; }
 
             // Inner viewport pinned to the newest (bottom) line when text overflows.
+            // Keep width fixed to the target expanded width so text does not jitter/reflow
+            // while the card smoothly widens from pill -> live panel.
             live-txt := Text {
                 property <length> pad-top: root.anchor-top ? 0px : 12px;
                 property <length> pad-bottom: root.anchor-top ? 10px : 0px;
                 x: 14px;
-                width: max(40px, parent.width - 28px);
+                width: max(40px, min(392px, max(120px, root.width - 2px)) - 28px);
                 height: max(parent.height - pad-top - pad-bottom, self.preferred-height);
                 // Bottom-pin when overflowing so the latest dictated words are always visible.
                 y: self.preferred-height > (parent.height - pad-top - pad-bottom)

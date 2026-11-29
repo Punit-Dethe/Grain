@@ -46,11 +46,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, KillTimer, LoadCursorW,
     MsgWaitForMultipleObjects, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
     SetCursor, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow,
-    CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MSG, PM_REMOVE,
-    QS_ALLINPUT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
-    WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_QUIT, WM_SETCURSOR,
-    WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, MSG, PM_REMOVE, QS_ALLINPUT,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_QUIT, WM_SETCURSOR, WM_TIMER,
+    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WM_SLINT_WAKE: u32 = WM_APP + 1;
@@ -231,7 +230,6 @@ struct LayeredWindowAdapter {
     pos: Cell<PhysicalPosition>,
     visible: Cell<bool>,
     scale_factor: Cell<f32>,
-    pointer_cursor: Cell<bool>,
     tracking_mouse: Cell<bool>,
     surface: RefCell<Option<DibSurface>>,
 }
@@ -251,7 +249,6 @@ impl LayeredWindowAdapter {
             pos: Cell::new(PhysicalPosition::new(0, 0)),
             visible: Cell::new(false),
             scale_factor: Cell::new(1.0),
-            pointer_cursor: Cell::new(false),
             tracking_mouse: Cell::new(false),
             surface: RefCell::new(None),
         });
@@ -380,7 +377,9 @@ impl WindowAdapter for LayeredWindowAdapter {
         let sf = self.scale_factor.get();
         let phys = position.to_physical(sf);
         self.pos.set(phys);
-        if self.visible.get() {
+        // If a resize/redraw is already pending this frame, let UpdateLayeredWindow
+        // apply the new position + size + pixels atomically (no 1-frame jump).
+        if self.visible.get() && !self.needs_redraw.get() {
             unsafe {
                 SetWindowPos(
                     self.hwnd,
@@ -451,13 +450,7 @@ unsafe extern "system" fn wnd_proc(
     match msg {
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
         WM_SETCURSOR => {
-            let want_hand = ACTIVE_ADAPTER.with(|slot| {
-                slot.borrow()
-                    .as_ref()
-                    .is_some_and(|a| a.pointer_cursor.get())
-            });
-            let id = if want_hand { IDC_HAND } else { IDC_ARROW };
-            SetCursor(LoadCursorW(ptr::null_mut(), id));
+            SetCursor(LoadCursorW(ptr::null_mut(), IDC_ARROW));
             return 1;
         }
         WM_MOUSEMOVE => {
