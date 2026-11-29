@@ -1,22 +1,10 @@
-<div align="center">
-  <img src="src-tauri/icons/128x128.png" alt="Grain logo" width="128" height="128" />
-  <h1>Grain</h1>
-  <p><strong>Work at the speed of thought</strong></p>
-  <p>
-    <a href="https://github.com/Punit-Dethe/Grain/releases">Download</a> ·
-    <a href="#getting-started">Get started</a> ·
-    <a href="#help-shape-where-grain-goes">Share an idea</a> ·
-    <a href="docs/BUILD.md">Build from source</a>
-  </p>
-</div>
+# Grain
 
----
+**Work at the speed of thought.** Grain lets you talk instead of type, anywhere on your computer. Press a key, say what you want to write, and your words appear right where you're typing.
 
-Grain lets you talk instead of type, anywhere on your computer. Press a key, say what you want to write, and your words appear right where you're typing.
+[Download](https://github.com/Punit-Dethe/Grain/releases) · [Get started](#getting-started) · [Share an idea](#help-shape-where-grain-goes)
 
-<p align="center">
-  <img src="docs/images/grain-overview.png" alt="Grain's Overview page: dictation, Agent and Prompt Record shortcuts above a list of recent transcriptions" width="900" />
-</p>
+![Grain's Overview page: dictation, Agent and Prompt Record shortcuts above a list of recent transcriptions](docs/images/grain-overview.png)
 
 The Overview page is where Grain opens. Your shortcuts for dictation, the Agent and Prompt Record sit at the top, and everything you've said is listed below: the words exactly as you spoke them, the AI-tidied version, and the recording to play back.
 
