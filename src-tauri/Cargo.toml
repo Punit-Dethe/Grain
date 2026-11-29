@@ -158,7 +158,7 @@ xn = { version = "=0.2.15", default-features = false }
 # transcribe-rs (ONNX) was removed entirely: every legacy ONNX family ships as
 # GGUF in the bundled catalog, so keeping the ONNX runtime linked was dead
 # weight. Per-platform backend features in the target tables.
-transcribe-cpp = { version = "=0.4.0", default-features = false, features = ["serde"] }
+transcribe-cpp = { version = "=0.4.2", default-features = false, features = ["serde"] }
 # [GRAIN] GGUF model downloads for transcribe-cpp (Handy's cancellable fork).
 hf-hub = { git = "https://github.com/cjpais/hf-hub", branch = "cancellable-downloads", features = [
   "tokio",
@@ -222,14 +222,14 @@ winreg = "0.55"
 # x86_64 ships the Vulkan GPU backend + the dynamic-backends posture (loadable
 # per-ISA CPU modules); ARM64 stays on the base static CPU-only build.
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
-transcribe-cpp = { version = "=0.4.0", default-features = false, features = [
+transcribe-cpp = { version = "=0.4.2", default-features = false, features = [
   "dynamic-backends",
   "vulkan",
 ] }
 
 # [GRAIN] transcribe-cpp stays at the paired fork's exact version (see [patch]).
 [target.'cfg(all(windows, target_arch = "aarch64"))'.dependencies]
-transcribe-cpp = { version = "=0.4.0", default-features = false }
+transcribe-cpp = { version = "=0.4.2", default-features = false }
 # libopus's ARM runtime CPU probe (celt/arm/armcpu.c) sees clang-cl's _MSC_VER
 # and calls MSVC's __emit, which clang lacks; presuming NEON instead trips a
 # libopus CMake bug (celt_inner_prod_neon left undeclared). Build plain C:
@@ -238,11 +238,11 @@ opusic-sys = { version = "0.7", features = ["no-simd"] }
 
 # [GRAIN] Keep the paired native fork; mirror Handy #2340's per-arch posture.
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
-transcribe-cpp = { version = "=0.4.0", default-features = false, features = ["metal"] }
+transcribe-cpp = { version = "=0.4.2", default-features = false, features = ["metal"] }
 
 # Intel/AMD Metal shader initialization can hang model loading. Use static CPU.
 [target.'cfg(all(target_os = "macos", target_arch = "x86_64"))'.dependencies]
-transcribe-cpp = { version = "=0.4.0", default-features = false }
+transcribe-cpp = { version = "=0.4.2", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", branch = "v2.1" }
@@ -261,7 +261,7 @@ gtk-layer-shell = { version = "0.8", features = ["v0_6"] }
 # version against the release that introduced damage-based compositing.
 webkit2gtk-sys = "2.0"
 gtk = "0.18"
-transcribe-cpp = { version = "=0.4.0", default-features = false, features = [
+transcribe-cpp = { version = "=0.4.2", default-features = false, features = [
   "dynamic-backends",
   "vulkan",
 ] }
@@ -285,8 +285,8 @@ transcribe-cpp = { version = "=0.4.0", default-features = false, features = [
 [patch.crates-io]
 # [GRAIN] Paired immutable native fork; preserve exact upstream versions/features.
 # See ../native/transcribe-fork.json and ../docs/TRANSCRIBE-CPP-FORK.md.
-transcribe-cpp = { git = "https://github.com/Punit-Dethe/transcribe.cpp.git", rev = "1d1ce5fcf9ea011dff6379d2c35ef484d73f30d4" }
-transcribe-cpp-sys = { git = "https://github.com/Punit-Dethe/transcribe.cpp.git", rev = "1d1ce5fcf9ea011dff6379d2c35ef484d73f30d4" }
+transcribe-cpp = { git = "https://github.com/Punit-Dethe/transcribe.cpp.git", rev = "a18385e39880eb19edd36c315b20868e5423131e" }
+transcribe-cpp-sys = { git = "https://github.com/Punit-Dethe/transcribe.cpp.git", rev = "a18385e39880eb19edd36c315b20868e5423131e" }
 tao = { git = "https://github.com/cjpais/tao", rev = "c3bee28c1d446d95f08c95c3b6f8d4bde052b876" }
 tao-macros = { git = "https://github.com/cjpais/tao", rev = "c3bee28c1d446d95f08c95c3b6f8d4bde052b876" }
 # [GRAIN] xn with run-time AVX2 kernel dispatch (Punit-Dethe/xn, branch

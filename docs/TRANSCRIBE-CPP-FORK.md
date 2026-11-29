@@ -1,6 +1,6 @@
 # Grain native fork integration
 
-Grain consumes the safe Rust wrapper and native sys package from the [maintained source fork](https://github.com/Punit-Dethe/transcribe.cpp/tree/flow/parakeet-v3-stateful). Both packages retain upstream version 0.4.0 and resolve to one immutable source revision.
+Grain consumes the safe Rust wrapper and native sys package from the [maintained source fork](https://github.com/Punit-Dethe/transcribe.cpp/tree/flow/parakeet-v3-stateful). Both packages carry upstream version 0.4.2 and resolve to one immutable source revision.
 
 ## Source and runtime contract
 
@@ -8,7 +8,7 @@ Grain consumes the safe Rust wrapper and native sys package from the [maintained
 
 The fork has upstream source layout, generated Rust FFI, and its existing safe wrapper. Cargo finds both packages inside the same Git checkout and compiles the native library through upstream CMake. Users install Grain's compiled application and bundled shared libraries/backend modules; no source checkout or runtime download is needed.
 
-Contract revision **6**, patch identity **`grain-flow-tdt`**, semantic ABI **`54c13920a14bb4b6`**. Native queries use static storage and work without `.git`. Rust validates version, contract identity/revision, runtime digest and 31 size/alignment pairs before model loading or backend setup; the result is cached once. Upstream ABI IDs 0–28 are preserved; PKFW is appended as ID 29; v2/v3 buffered TDT (PKBF) is ID 30; the Nemotron-3 diarize-stream params are ID 31. Missing exports fail in the OS loader; incompatible values produce an explicit compatibility error. This checks compatibility, not cryptographic authenticity.
+Contract revision **6**, patch identity **`grain-flow-tdt`**, semantic ABI **`ca6210cb5ea18ccd`**. Native queries use static storage and work without `.git`. Rust validates version, contract identity/revision, runtime digest and 31 size/alignment pairs before model loading or backend setup; the result is cached once. Upstream ABI IDs 0–28 are preserved; PKFW is appended as ID 29; v2/v3 buffered TDT (PKBF) is ID 30; the Nemotron-3 diarize-stream params are ID 31. Missing exports fail in the OS loader; incompatible values produce an explicit compatibility error. This checks compatibility, not cryptographic authenticity.
 
 Grain owns capture, the PCM journal, window scheduling, cancellation and post-processing. The native wrapper owns inference sessions, decoding and tokenization.
 

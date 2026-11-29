@@ -285,9 +285,13 @@ fn load_diarizer(
 ) -> Result<(Diarizer, LoadedInfo), String> {
     let device = resolve_device(selector)?;
     inject_fault("diarizer-load", backend != Backend::Cpu);
-    let model =
-        transcribe_cpp::Model::load_with(path, &transcribe_cpp::ModelOptions { backend, device })
-            .map_err(|error| format!("Failed to load diarization model: {error}"))?;
+    let options = transcribe_cpp::ModelOptions {
+        backend,
+        device,
+        ..Default::default()
+    };
+    let model = transcribe_cpp::Model::load_with(path, &options)
+        .map_err(|error| format!("Failed to load diarization model: {error}"))?;
     if !model.roles().contains(transcribe_cpp::Role::Diarize) {
         return Err(format!(
             "Model '{}' does not serve speaker diarization",

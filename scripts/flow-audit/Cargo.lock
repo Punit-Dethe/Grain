@@ -164,8 +164,8 @@ dependencies = [
 
 [[package]]
 name = "transcribe-cpp"
-version = "0.4.0"
-source = "git+https://github.com/Punit-Dethe/transcribe.cpp.git?rev=1d1ce5fcf9ea011dff6379d2c35ef484d73f30d4#1d1ce5fcf9ea011dff6379d2c35ef484d73f30d4"
+version = "0.4.2"
+source = "git+https://github.com/Punit-Dethe/transcribe.cpp.git?rev=a18385e39880eb19edd36c315b20868e5423131e#a18385e39880eb19edd36c315b20868e5423131e"
 dependencies = [
  "log",
  "thiserror",
@@ -174,8 +174,8 @@ dependencies = [
 
 [[package]]
 name = "transcribe-cpp-sys"
-version = "0.4.0"
-source = "git+https://github.com/Punit-Dethe/transcribe.cpp.git?rev=1d1ce5fcf9ea011dff6379d2c35ef484d73f30d4#1d1ce5fcf9ea011dff6379d2c35ef484d73f30d4"
+version = "0.4.2"
+source = "git+https://github.com/Punit-Dethe/transcribe.cpp.git?rev=a18385e39880eb19edd36c315b20868e5423131e#a18385e39880eb19edd36c315b20868e5423131e"
 dependencies = [
  "cmake",
  "serde_json",
