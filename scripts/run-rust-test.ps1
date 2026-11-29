@@ -2,14 +2,14 @@
 # omit the app manifest, but Tauri's TaskDialogIndirect import needs Common
 # Controls v6. Run an isolated copy outside Cargo's deps directory, with the
 # sidecar activation manifest; never modify Cargo's cached executable.
-# See BUILD.md for the Cargo runner configuration, including paths with spaces.
+# See docs/BUILD.md for the Cargo runner configuration, including paths with spaces.
 param(
     [Parameter(Mandatory = $true, Position = 0)][string]$TestBinary,
     [Parameter(ValueFromRemainingArguments = $true)][string[]]$TestArguments
 )
 $ErrorActionPreference = 'Stop'
 $resolvedBinary = (Resolve-Path -LiteralPath $TestBinary).Path
-if ((Split-Path -Leaf $resolvedBinary) -notmatch '^handy_app_lib-.*\.exe$') {
+if ((Split-Path -Leaf $resolvedBinary) -notmatch '^grain_app_lib-.*\.exe$') {
     & $resolvedBinary @TestArguments
     exit $LASTEXITCODE
 }

@@ -93,7 +93,7 @@ pub fn store_path(relative: &str) -> PathBuf {
 /// Extracted for testability.
 fn is_valid_portable_marker(path: &std::path::Path) -> bool {
     std::fs::read_to_string(path)
-        .map(|s| s.trim().starts_with("Handy Portable Mode"))
+        .map(|s| s.trim() == "Grain Portable Mode") // [GRAIN] Match the Grain installer marker.
         .unwrap_or(false)
 }
 
@@ -108,7 +108,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let marker = dir.join("portable");
         let mut f = std::fs::File::create(&marker).unwrap();
-        write!(f, "Handy Portable Mode").unwrap();
+        write!(f, "Grain Portable Mode").unwrap();
         assert!(is_valid_portable_marker(&marker));
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -141,12 +141,11 @@ mod tests {
     }
 
     #[test]
-    fn test_legacy_empty_marker_without_data_dir_does_not_enable_portable() {
-        // Empty marker alone (scoop scenario) — no Data/ dir → not portable
-        let dir = std::env::temp_dir().join("handy_test_legacy_no_data");
+    fn test_handy_marker_does_not_enable_portable() {
+        let dir = std::env::temp_dir().join("grain_test_handy_marker");
         std::fs::create_dir_all(&dir).unwrap();
         let marker = dir.join("portable");
-        std::fs::File::create(&marker).unwrap();
+        std::fs::write(&marker, "Handy Portable Mode").unwrap();
         assert!(!is_valid_portable_marker(&marker));
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -157,7 +156,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let marker = dir.join("portable");
         let mut f = std::fs::File::create(&marker).unwrap();
-        write!(f, "  Handy Portable Mode\n").unwrap();
+        write!(f, "  Grain Portable Mode\n").unwrap();
         assert!(is_valid_portable_marker(&marker));
         std::fs::remove_dir_all(dir).unwrap();
     }

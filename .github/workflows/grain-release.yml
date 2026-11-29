@@ -241,8 +241,8 @@ jobs:
             throw "VC++ OpenMP redist dir not found or incomplete under: $archDir"
           }
           $dirs = "$($crt.FullName);$($omp.FullName)"
-          Write-Host "HANDY_VC_REDIST_DIRS=$dirs"
-          Add-Content -Path $env:GITHUB_ENV -Value "HANDY_VC_REDIST_DIRS=$dirs"
+          Write-Host "GRAIN_VC_REDIST_DIRS=$dirs"
+          Add-Content -Path $env:GITHUB_ENV -Value "GRAIN_VC_REDIST_DIRS=$dirs"
 
       # Helper exes Grain expects beside its own exe: Grain Pilot's native
       # messaging host (its browser extension reaches Grain through it) and
