@@ -1,11 +1,12 @@
 [package]
+# [GRAIN] Grain's own package name, version and description.
 name = "grain"
 version = "0.0.14"
 description = "Grain"
 authors = ["cjpais"]
 edition = "2021"
 license = "MIT"
-default-run = "grain"
+default-run = "grain" # [GRAIN] Grain's binary name.
 
 [features]
 agent-harness = []

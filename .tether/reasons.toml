@@ -1,0 +1,3 @@
+"src-tauri/build.rs" = "Rebrand: grain.exe, /usr/lib/Grain, GRAIN_VC_REDIST_DIRS, and tray translations read from Grain's src/app/ tree."
+"src-tauri/nsis/installer.nsi" = "Rebrand: Grain names and the 'Grain Portable Mode' marker; no legacy empty-marker migration because Grain has no older portable installs."
+"src-tauri/src/main.rs" = "Rebrand: the library is grain_app_lib and the Vulkan opt-out flag is GRAIN_KEEP_VULKAN_IMPLICIT_LAYERS; otherwise identical to Handy's main.rs."

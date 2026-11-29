@@ -108,7 +108,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let marker = dir.join("portable");
         let mut f = std::fs::File::create(&marker).unwrap();
-        write!(f, "Grain Portable Mode").unwrap();
+        write!(f, "Grain Portable Mode").unwrap(); // [GRAIN] Grain marker.
         assert!(is_valid_portable_marker(&marker));
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -141,6 +141,7 @@ mod tests {
     }
 
     #[test]
+    // [GRAIN] Handy's marker must not opt a Grain install into portable mode.
     fn test_handy_marker_does_not_enable_portable() {
         let dir = std::env::temp_dir().join("grain_test_handy_marker");
         std::fs::create_dir_all(&dir).unwrap();
@@ -156,7 +157,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let marker = dir.join("portable");
         let mut f = std::fs::File::create(&marker).unwrap();
-        write!(f, "  Grain Portable Mode\n").unwrap();
+        write!(f, "  Grain Portable Mode\n").unwrap(); // [GRAIN] Grain marker.
         assert!(is_valid_portable_marker(&marker));
         std::fs::remove_dir_all(dir).unwrap();
     }
