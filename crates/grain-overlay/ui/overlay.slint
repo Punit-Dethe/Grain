@@ -117,6 +117,13 @@ component Waveform inherits Rectangle {
     }
 }
 
+export struct LiveWord {
+    text: string,
+    x: length,
+    y: length,
+    opacity: float,
+}
+
 export component OverlayWindow inherits Window {
     // Window chrome: frameless, always on top, fully transparent canvas.
     // IMPORTANT: Use preferred-width/preferred-height (never fixed width/height)
@@ -147,11 +154,16 @@ export component OverlayWindow inherits Window {
     in property <string> work-label: "Transcribing...";
     in property <string> timer-text: "0:00";
 
-    // --- Live preview text ---------------------------------------------------
+    // --- Live preview text (per-word smooth fade-in, no cursor) --------------
     in property <bool> live-open: false;
-    in property <string> live-text: "";
-    in property <bool> show-caret: false;
-    in property <bool> caret-on: true;
+    in property <[LiveWord]> live-words: [];
+    in property <length> live-content-h: 0px;
+
+    // Hidden probe node so Rust can measure exact Slint word widths once per word.
+    in property <string> probe-text: "";
+    out property <length> probe-width: probe-node.preferred-width;
+    out property <length> probe-line-height: probe-node.preferred-height;
+    out property <length> live-max-line-width: max(40px, min(392px, max(120px, root.width - 2px)) - 28px);
 
     // --- Animation drivers (ticked from Rust only while visible/active) ------
     in property <image> wave-image;
@@ -177,15 +189,17 @@ export component OverlayWindow inherits Window {
     // --- Derived layout geometry ---------------------------------------------
     property <bool> is-dictation: mode == "compact" || mode == "streaming";
     property <bool> is-streaming: mode == "streaming";
-    property <bool> effective-show-close: show-close || (is-streaming && live-open);
-    property <bool> show-left-slot: working || show-app-icon || (is-streaming && live-open);
+    property <bool> is-live-open: is-streaming && live-open;
+    property <bool> effective-show-close: show-close || is-live-open;
+    property <bool> show-closed-left: working || show-app-icon;
+    property <bool> show-left-slot: show-closed-left || is-live-open;
 
     // Exact match to overlay.css rest/working/open pill widths.
     property <length> rest-width:
-        (show-left-slot ? 18px : 0px)
+        (show-closed-left ? 18px : 0px)
         + 51px
-        + (effective-show-close ? 22px : 0px)
-        + ((show-left-slot && effective-show-close) ? 24px : ((show-left-slot || effective-show-close) ? 12px : 0px))
+        + (show-close ? 22px : 0px)
+        + ((show-closed-left && show-close) ? 24px : ((show-closed-left || show-close) ? 12px : 0px))
         + 20px;
 
     property <length> work-width:
@@ -195,17 +209,21 @@ export component OverlayWindow inherits Window {
         );
 
     property <length> target-card-width:
-        (is-streaming && live-open)
+        is-live-open
             ? min(392px, max(120px, root.width - 2px))
             : (working ? work-width : min(rest-width, max(71px, root.width - 2px)));
 
     property <length> target-card-radius:
-        (is-streaming && live-open) ? 16px : (working ? 18px : 20px);
+        is-live-open ? 16px : (working ? 18px : 20px);
 
-    property <length> live-text-max-h: max(0px, min(74px, root.height - 44px));
+    property <length> live-pad-top: root.anchor-top ? 2px : 12px;
+    property <length> live-pad-bottom: root.anchor-top ? 10px : 2px;
+    property <length> live-text-max-h: max(0px, min(76px, root.height - 42px));
+    property <length> live-inner-max-h: max(0px, live-text-max-h - live-pad-top - live-pad-bottom);
+    property <bool> live-overflowing: is-live-open && (root.live-content-h > live-inner-max-h + 1px);
     property <length> target-text-h:
-        (is-streaming && live-open)
-            ? min(live-text-max-h, max(34px, live-measure.preferred-height + 14px))
+        is-live-open
+            ? min(live-text-max-h, max(34px, root.live-content-h + live-pad-top + live-pad-bottom))
             : 0px;
 
     // Hidden measurement nodes (keep width/height animation targets decoupled from live box).
@@ -215,26 +233,30 @@ export component OverlayWindow inherits Window {
         font-size: 12px;
     }
 
-    live-measure := Text {
+    probe-node := Text {
         visible: false;
-        width: min(392px, max(120px, root.width - 2px)) - 28px;
-        text: root.show-caret ? (root.live-text + "▏") : root.live-text;
+        text: root.probe-text;
         font-size: 15px;
         font-italic: true;
-        wrap: word-wrap;
     }
 
     // =========================================================================
     // 1. DICTATION CARD (Compact Pill + Expanding Live Preview Panel)
     // =========================================================================
     if is-dictation: Rectangle {
+        // Animate ONLY the 4px show/hide entrance offset so `y = root.height - self.height`
+        // tracks height growth with zero frame lag (no downward push or bounce-back).
+        property <length> enter-y: root.shown ? 0px : (root.anchor-top ? -4px : 4px);
+        property <float> open-t: root.is-live-open ? 1.0 : 0.0;
         property <length> card-h: 40px + text-region.height;
+
+        animate enter-y { duration: 240ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+        animate open-t { duration: 460ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
         width: target-card-width;
         height: card-h;
         x: (root.width - self.width) / 2;
-        y: root.anchor-top
-            ? (root.shown ? 0px : -4px)
-            : (root.height - self.height + (root.shown ? 0px : 4px));
+        y: (root.anchor-top ? 0px : (root.height - self.height)) + enter-y;
         border-radius: target-card-radius;
         border-width: 1px;
         border-color: #474747;
@@ -245,14 +267,16 @@ export component OverlayWindow inherits Window {
         animate width { duration: 460ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
         animate border-radius { duration: 460ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
         animate opacity { duration: 220ms; easing: ease-out; }
-        animate y { duration: 240ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
 
         // Prompt-recording warm amber/orange/yellow gradient wash rising from the base.
         Rectangle {
+            property <float> wash-y-frac: root.prompt-recording ? 0.0 : 0.65;
+            animate wash-y-frac { duration: 420ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+
             width: parent.width;
             height: parent.height;
             x: 0px;
-            y: root.prompt-recording ? 0px : parent.height * 0.65;
+            y: parent.height * wash-y-frac;
             opacity: root.prompt-recording ? 1.0 : 0.0;
             background: @linear-gradient(
                 180deg,
@@ -261,53 +285,50 @@ export component OverlayWindow inherits Window {
                 #fbbf2445 80%,
                 #fde04748 100%
             );
-            animate y { duration: 420ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
             animate opacity { duration: 300ms; easing: ease-out; }
         }
 
         // Live streaming text region: anchored above control row on bottom placement,
         // or below control row on top placement (mirrors overlay.css column-reverse).
         text-region := Rectangle {
+            property <length> scroll-target: root.is-live-open
+                ? max(0px, root.live-content-h - root.live-inner-max-h)
+                : 0px;
+            property <length> scroll-y: scroll-target;
+            animate scroll-y { duration: 280ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
             x: 0px;
             y: root.anchor-top ? 40px : 0px;
             width: parent.width;
             height: root.target-text-h;
             clip: true;
-            opacity: (root.is-streaming && root.live-open) ? 1.0 : 0.0;
+            opacity: root.is-live-open ? 1.0 : 0.0;
 
             animate height { duration: 440ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
             animate opacity { duration: 260ms; easing: ease; }
 
-            // Inner viewport pinned to the newest (bottom) line when text overflows.
-            // Keep width fixed to the target expanded width so text does not jitter/reflow
-            // while the card smoothly widens from pill -> live panel.
-            live-txt := Text {
-                property <length> pad-top: root.anchor-top ? 2px : 12px;
-                property <length> pad-bottom: root.anchor-top ? 10px : 2px;
-                property <bool> overflowing: self.preferred-height > (parent.height - pad-top - pad-bottom + 2px);
-                x: 14px;
-                width: max(40px, min(392px, max(120px, root.width - 2px)) - 28px);
-                height: self.preferred-height;
-                // Bottom-pin when overflowing so the latest dictated words are always visible.
-                y: self.overflowing
-                    ? (parent.height - pad-bottom - self.preferred-height)
-                    : pad-top;
-                text: root.show-caret && root.caret-on ? (root.live-text + "▏") : root.live-text;
+            // Each word is drawn once at its wrapped coordinate with its own smooth
+            // fade-in opacity driven from Rust. No cursor/caret is shown.
+            for word in root.live-words: Text {
+                x: 14px + word.x;
+                y: root.live-pad-top - scroll-y + word.y;
+                text: word.text;
                 color: #fbfbfbe6;
+                opacity: word.opacity;
                 font-size: 15px;
                 font-italic: true;
-                wrap: word-wrap;
-                horizontal-alignment: root.rtl ? right : left;
-                vertical-alignment: top;
             }
 
-            // Soft top fade over older lines only when live text actually overflows.
-            if live-txt.overflowing: Rectangle {
-                x: 0px;
-                y: 0px;
-                width: parent.width;
-                height: 18px;
-                background: @linear-gradient(180deg, #1f1f1fff 0%, #1f1f1f00 100%);
+            // Soft top fade over older lines only when live text exceeds the viewport cap.
+            // Solid 5px cap at the very top prevents half-clipped letters touching the border.
+            Rectangle {
+                x: 1px;
+                y: 1px;
+                width: max(0px, parent.width - 2px);
+                height: 22px;
+                opacity: root.live-overflowing ? 1.0 : 0.0;
+                background: @linear-gradient(180deg, #1f1f1fff 0%, #1f1f1fff 22%, #1f1f1f00 100%);
+                animate opacity { duration: 200ms; easing: ease; }
             }
         }
 
@@ -321,12 +342,15 @@ export component OverlayWindow inherits Window {
             background: transparent;
 
             // Left slot: spinner (working), app icon (when available), or pulsing status dot.
-            if root.show-left-slot: Rectangle {
+            // Smoothly fades in when expanding from a no-icon compact pill to live preview.
+            Rectangle {
                 x: 10px;
                 y: (parent.height - 18px) / 2;
                 width: 18px;
                 height: 18px;
                 background: transparent;
+                opacity: root.show-left-slot ? 1.0 : 0.0;
+                animate opacity { duration: 240ms; easing: ease; }
 
                 if root.working: Spinner {
                     x: 1px;
@@ -373,13 +397,14 @@ export component OverlayWindow inherits Window {
             }
 
             // Center slot: analytical SDF 13-bar waveform (listening) OR status label (working).
+            // Track parent.width directly via `open-t` (no separate `animate x`) so the
+            // waveform stays dead-center throughout the 460ms pill -> live expansion.
             if !root.working: Waveform {
-                x: (root.is-streaming && root.live-open)
-                    ? (parent.width - self.width) / 2
-                    : (10px + (root.show-left-slot ? 30px : 0px));
+                property <length> closed-x: 10px + (root.show-closed-left ? 30px : 0px);
+                property <length> open-x: (parent.width - self.width) / 2;
+                x: closed-x + (open-x - closed-x) * open-t;
                 y: (parent.height - self.height) / 2;
                 wave-image: root.wave-image;
-                animate x { duration: 460ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
             }
 
             if root.working: Text {
@@ -391,29 +416,27 @@ export component OverlayWindow inherits Window {
                 color: #a3a09a;
                 font-size: 12px;
                 vertical-alignment: center;
-                horizontal-alignment: (root.is-streaming && root.live-open) ? center : left;
+                horizontal-alignment: root.is-live-open ? center : left;
                 overflow: elide;
             }
 
-            // Right slot: elapsed timer (expanded live streaming) + cancel button.
-            if root.effective-show-close: HorizontalLayout {
-                width: self.preferred-width;
-                x: parent.width - self.width - 10px;
-                y: (parent.height - 22px) / 2;
-                height: 22px;
-                spacing: 10px;
-                alignment: end;
+            // Elapsed timer: positioned 10px left of the cancel button and fades in with
+            // an 80ms delay on open, matching overlay.css (.stimer) 1:1.
+            Text {
+                x: parent.width - 10px - 22px - 10px - self.preferred-width;
+                y: (parent.height - self.preferred-height) / 2;
+                text: root.timer-text;
+                color: #6f6c66;
+                font-size: 12px;
+                opacity: (root.is-live-open && !root.working) ? 1.0 : 0.0;
+                animate opacity { duration: 240ms; delay: 80ms; easing: ease; }
+            }
 
-                if root.is-streaming && root.live-open && !root.working: Text {
-                    text: root.timer-text;
-                    color: #6f6c66;
-                    font-size: 12px;
-                    vertical-alignment: center;
-                }
-
-                CancelButton {
-                    clicked => { root.cancel-clicked(); }
-                }
+            // Cancel button: pinned 10px from the right edge of the expanding card.
+            if root.effective-show-close: CancelButton {
+                x: parent.width - 10px - self.width;
+                y: (parent.height - self.height) / 2;
+                clicked => { root.cancel-clicked(); }
             }
         }
     }
@@ -422,12 +445,13 @@ export component OverlayWindow inherits Window {
     // 2. STATUS / ERROR NOTICE PILL
     // =========================================================================
     if mode == "notice": Rectangle {
+        property <length> enter-y: root.shown ? 0px : (root.anchor-top ? -4px : 4px);
+        animate enter-y { duration: 200ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+
         width: min(244px, max(120px, root.width - 16px));
         height: max(44px, notice-txt.preferred-height + 16px);
         x: (root.width - self.width) / 2;
-        y: root.anchor-top
-            ? (root.shown ? 0px : 4px)
-            : (root.height - self.height + (root.shown ? 0px : -4px));
+        y: (root.anchor-top ? 0px : (root.height - self.height)) + enter-y;
         border-radius: 16px;
         border-width: 1px;
         border-color: #353535;
@@ -435,7 +459,6 @@ export component OverlayWindow inherits Window {
         opacity: root.shown ? 1.0 : 0.0;
 
         animate opacity { duration: 200ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
-        animate y { duration: 200ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
 
         HorizontalLayout {
             padding-left: 12px;
@@ -485,12 +508,13 @@ export component OverlayWindow inherits Window {
     // 3. CONFIRMATION OFFER CARD (Copy to Clipboard / Add to Dictionary)
     // =========================================================================
     if mode == "clipboard" || mode == "dictionary": Rectangle {
+        property <length> enter-y: root.shown ? 0px : (root.anchor-top ? -4px : 4px);
+        animate enter-y { duration: 220ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+
         width: min(356px, max(200px, root.width - 16px));
         height: min(root.height, offer-layout.preferred-height);
         x: (root.width - self.width) / 2;
-        y: root.anchor-top
-            ? (root.shown ? 0px : 4px)
-            : (root.height - self.height + (root.shown ? 0px : -4px));
+        y: (root.anchor-top ? 0px : (root.height - self.height)) + enter-y;
         border-radius: 16px;
         border-width: 1px;
         border-color: #353535;
@@ -499,7 +523,6 @@ export component OverlayWindow inherits Window {
         opacity: root.shown ? 1.0 : 0.0;
 
         animate opacity { duration: 220ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
-        animate y { duration: 220ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
 
         offer-layout := VerticalLayout {
             padding-left: 24px;

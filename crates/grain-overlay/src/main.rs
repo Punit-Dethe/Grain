@@ -10,6 +10,7 @@
 mod platform_win;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -20,8 +21,9 @@ use grain_overlay::protocol::{
 };
 use grain_overlay::wave::{render_waveform_rgba, WaveField, WAVE_HEIGHT, WAVE_WIDTH};
 use slint::{
-    ComponentHandle, Image, LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize,
-    Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, WindowPosition, WindowSize,
+    ComponentHandle, Image, LogicalPosition, LogicalSize, Model, ModelRc, PhysicalPosition,
+    PhysicalSize, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel,
+    WindowPosition, WindowSize,
 };
 
 slint::include_modules!();
@@ -32,6 +34,277 @@ const HIDE_ANIM_MS: u64 = 240;
 const WAVE_RENDER_SCALE: u32 = 2;
 const WAVE_IMG_W: u32 = (WAVE_WIDTH as u32) * WAVE_RENDER_SCALE;
 const WAVE_IMG_H: u32 = (WAVE_HEIGHT as u32) * WAVE_RENDER_SCALE;
+
+/// Per-word smooth fade-in parameters for live preview text.
+const WORD_FADE_MS: f32 = 260.0;
+const WORD_STAGGER_MS: u64 = 28;
+const WORD_MAX_STAGGER_MS: u64 = 96;
+const MAX_LIVE_LINES: usize = 8;
+const MAX_WIDTH_CACHE: usize = 256;
+
+fn word_fade_opacity(born_at: Instant, now: Instant) -> f32 {
+    if now <= born_at {
+        return 0.0;
+    }
+    let t = (now.duration_since(born_at).as_secs_f32() * 1000.0 / WORD_FADE_MS).clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+struct PlacedWord {
+    text: String,
+    born_at: Instant,
+    x: f32,
+    y: f32,
+    opacity: f32,
+}
+
+/// Tracks live preview words across streaming updates so unchanged prefix words
+/// keep their fade state while newly arrived or revised words smoothly fade in.
+struct LiveTextTracker {
+    all_words: Vec<(String, Instant)>,
+    placed: Vec<PlacedWord>,
+    model: Rc<VecModel<LiveWord>>,
+    width_cache: HashMap<String, f32>,
+    space_w: f32,
+    line_h: f32,
+    last_text: String,
+    last_max_w: f32,
+    last_rtl: bool,
+    content_h: f32,
+    any_fading: bool,
+}
+
+impl LiveTextTracker {
+    fn new() -> Self {
+        Self {
+            all_words: Vec::new(),
+            placed: Vec::new(),
+            model: Rc::new(VecModel::default()),
+            width_cache: HashMap::new(),
+            space_w: 0.0,
+            line_h: 0.0,
+            last_text: String::new(),
+            last_max_w: 0.0,
+            last_rtl: false,
+            content_h: 0.0,
+            any_fading: false,
+        }
+    }
+
+    fn model_rc(&self) -> ModelRc<LiveWord> {
+        ModelRc::from(self.model.clone())
+    }
+
+    fn reset(&mut self, ui: &OverlayWindow, clear_cache: bool) {
+        self.all_words.clear();
+        self.placed.clear();
+        self.model.set_vec(Vec::new());
+        self.last_text.clear();
+        self.content_h = 0.0;
+        self.any_fading = false;
+        if clear_cache {
+            self.width_cache.clear();
+            self.space_w = 0.0;
+            self.line_h = 0.0;
+        }
+        ui.set_live_content_h(0.0);
+    }
+
+    fn ensure_metrics(&mut self, ui: &OverlayWindow) {
+        if self.space_w > 0.0 && self.line_h > 0.0 {
+            return;
+        }
+        ui.set_probe_text(SharedString::from("ab"));
+        let ab = ui.get_probe_width();
+        let lh = ui.get_probe_line_height();
+        ui.set_probe_text(SharedString::from("a b"));
+        let a_b = ui.get_probe_width();
+        ui.set_probe_text(SharedString::default());
+        self.space_w = (a_b - ab).clamp(3.0, 8.0);
+        // Match overlay.css: 15px * 1.35 = 20.25px line-height.
+        self.line_h = lh.max(20.25);
+    }
+
+    fn word_width(&mut self, ui: &OverlayWindow, word: &str) -> f32 {
+        if let Some(&w) = self.width_cache.get(word) {
+            return w;
+        }
+        if self.width_cache.len() >= MAX_WIDTH_CACHE {
+            self.width_cache.clear();
+        }
+        ui.set_probe_text(SharedString::from(word));
+        let w = ui.get_probe_width().max(1.0);
+        ui.set_probe_text(SharedString::default());
+        self.width_cache.insert(word.to_string(), w);
+        w
+    }
+
+    fn set_text(&mut self, ui: &OverlayWindow, text: &str, rtl: bool, now: Instant) {
+        let max_w = ui.get_live_max_line_width().max(40.0);
+        if text == self.last_text
+            && (max_w - self.last_max_w).abs() < 0.5
+            && rtl == self.last_rtl
+        {
+            return;
+        }
+        self.last_text.clear();
+        self.last_text.push_str(text);
+        self.last_max_w = max_w;
+        self.last_rtl = rtl;
+
+        let tokens: Vec<&str> = text.split_whitespace().collect();
+        if tokens.is_empty() {
+            self.all_words.clear();
+            self.placed.clear();
+            self.model.set_vec(Vec::new());
+            self.content_h = 0.0;
+            self.any_fading = false;
+            ui.set_live_content_h(0.0);
+            return;
+        }
+
+        self.ensure_metrics(ui);
+
+        // Preserve existing `born_at` timestamps for the matching word prefix so
+        // settled words never flicker and mid-fade words continue smoothly.
+        let common = self
+            .all_words
+            .iter()
+            .zip(tokens.iter())
+            .take_while(|((old, _), new)| old.as_str() == **new)
+            .count();
+        self.all_words.truncate(common);
+        for (i, tok) in tokens[common..].iter().enumerate() {
+            let stagger = ((i as u64) * WORD_STAGGER_MS).min(WORD_MAX_STAGGER_MS);
+            self.all_words
+                .push(((*tok).to_string(), now + Duration::from_millis(stagger)));
+        }
+
+        // Measure and greedily wrap words into lines.
+        let widths: Vec<f32> = (0..self.all_words.len())
+            .map(|i| {
+                let word = self.all_words[i].0.clone();
+                self.word_width(ui, &word)
+            })
+            .collect();
+
+        // Each line holds (word_indices, total_line_width).
+        let mut lines: Vec<(Vec<usize>, f32)> = Vec::new();
+        let mut cur_line: Vec<usize> = Vec::new();
+        let mut cur_w: f32 = 0.0;
+        for (idx, &w) in widths.iter().enumerate() {
+            let needed = if cur_line.is_empty() {
+                w
+            } else {
+                cur_w + self.space_w + w
+            };
+            if !cur_line.is_empty() && needed > max_w {
+                lines.push((std::mem::take(&mut cur_line), cur_w));
+                cur_line.push(idx);
+                cur_w = w;
+            } else {
+                cur_line.push(idx);
+                cur_w = needed;
+            }
+        }
+        if !cur_line.is_empty() {
+            lines.push((cur_line, cur_w));
+        }
+
+        // Keep only the latest MAX_LIVE_LINES lines so long dictations stay O(1).
+        let start_line = lines.len().saturating_sub(MAX_LIVE_LINES);
+        let kept_lines = &lines[start_line..];
+
+        self.placed.clear();
+        let mut slint_words = Vec::with_capacity(self.all_words.len().min(64));
+        for (row, (indices, line_w)) in kept_lines.iter().enumerate() {
+            let y = (row as f32) * self.line_h;
+            if rtl {
+                let mut cursor = max_w;
+                for &idx in indices {
+                    let w = widths[idx];
+                    cursor -= w;
+                    let x = cursor.max(0.0);
+                    let (ref word_str, born_at) = self.all_words[idx];
+                    let opacity = word_fade_opacity(born_at, now);
+                    self.placed.push(PlacedWord {
+                        text: word_str.clone(),
+                        born_at,
+                        x,
+                        y,
+                        opacity,
+                    });
+                    slint_words.push(LiveWord {
+                        text: SharedString::from(word_str.as_str()),
+                        x,
+                        y,
+                        opacity,
+                    });
+                    cursor -= self.space_w;
+                }
+            } else {
+                let _ = line_w;
+                let mut cursor = 0.0_f32;
+                for &idx in indices {
+                    let w = widths[idx];
+                    let x = cursor;
+                    let (ref word_str, born_at) = self.all_words[idx];
+                    let opacity = word_fade_opacity(born_at, now);
+                    self.placed.push(PlacedWord {
+                        text: word_str.clone(),
+                        born_at,
+                        x,
+                        y,
+                        opacity,
+                    });
+                    slint_words.push(LiveWord {
+                        text: SharedString::from(word_str.as_str()),
+                        x,
+                        y,
+                        opacity,
+                    });
+                    cursor += w + self.space_w;
+                }
+            }
+        }
+
+        self.model.set_vec(slint_words);
+        self.content_h = (kept_lines.len() as f32) * self.line_h;
+        self.any_fading = self.placed.iter().any(|w| w.opacity < 1.0);
+        ui.set_live_content_h(self.content_h);
+    }
+
+    fn tick_fades(&mut self, now: Instant) {
+        if !self.any_fading {
+            return;
+        }
+        let mut still_fading = false;
+        for (i, w) in self.placed.iter_mut().enumerate() {
+            if w.opacity >= 1.0 {
+                continue;
+            }
+            let next = word_fade_opacity(w.born_at, now);
+            if next < 1.0 {
+                still_fading = true;
+            }
+            if (next - w.opacity).abs() > 0.002 || next >= 1.0 {
+                w.opacity = next;
+                if i < self.model.row_count() {
+                    self.model.set_row_data(
+                        i,
+                        LiveWord {
+                            text: SharedString::from(w.text.as_str()),
+                            x: w.x,
+                            y: w.y,
+                            opacity: w.opacity,
+                        },
+                    );
+                }
+            }
+        }
+        self.any_fading = still_fading;
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ActiveOffer {
@@ -49,12 +322,12 @@ struct RuntimeState {
     slow_model_load: bool,
     amplitude: f32,
     wave: WaveField,
+    live_text: LiveTextTracker,
     last_session_id: u64,
     last_frame: Instant,
     spinner_phase: f32,
     pulse_phase: f32,
     elapsed_secs: u64,
-    caret_on: bool,
     active_offer: Option<ActiveOffer>,
     offer_busy: bool,
     offer_failed: bool,
@@ -83,12 +356,12 @@ impl RuntimeState {
             slow_model_load: false,
             amplitude: 0.0,
             wave: WaveField::new(),
+            live_text: LiveTextTracker::new(),
             last_session_id: 0,
             last_frame: Instant::now(),
             spinner_phase: 0.0,
             pulse_phase: 0.0,
             elapsed_secs: 0,
-            caret_on: true,
             active_offer: None,
             offer_busy: false,
             offer_failed: false,
@@ -401,9 +674,12 @@ fn sync_ui(ui: &OverlayWindow, st: &mut RuntimeState) {
     ui.set_show_app_icon(p.app_icon_enabled);
     ui.set_work_label(SharedString::from(work_label));
     ui.set_live_open(live_open);
-    ui.set_live_text(SharedString::from(live_text));
-    ui.set_show_caret(is_streaming && live_open && !busy && !st.slow_model_load);
-    ui.set_caret_on(st.caret_on);
+    let rtl = st.strings.rtl;
+    if live_open {
+        st.live_text.set_text(ui, &live_text, rtl, Instant::now());
+    } else {
+        st.live_text.reset(ui, false);
+    }
     ui.set_timer_text(SharedString::from(format!(
         "{}:{:02}",
         st.elapsed_secs / 60,
@@ -419,7 +695,7 @@ fn sync_ui(ui: &OverlayWindow, st: &mut RuntimeState) {
 fn update_timers(ui_weak: &slint::Weak<OverlayWindow>, state_rc: &Rc<RefCell<RuntimeState>>) {
     let mut st = state_rc.borrow_mut();
 
-    // 1. 60Hz animation timer (waveform / spinner / ready pulse / offer countdown)
+    // 1. 60Hz animation timer (waveform / spinner / ready pulse / word fades / offer countdown)
     if st.needs_anim_timer() {
         if !st.anim_timer.running() {
             st.last_frame = Instant::now();
@@ -445,6 +721,9 @@ fn update_timers(ui_weak: &slint::Weak<OverlayWindow>, state_rc: &Rc<RefCell<Run
                         }
                         return;
                     }
+
+                    // Advance smooth per-word fade-in for newly arrived live preview text.
+                    st.live_text.tick_fades(now);
 
                     let is_streaming = st.presentation.state == "streaming";
                     let busy = if is_streaming {
@@ -476,23 +755,18 @@ fn update_timers(ui_weak: &slint::Weak<OverlayWindow>, state_rc: &Rc<RefCell<Run
         st.anim_timer.stop();
     }
 
-    // 2. 525ms caret blink + 1s elapsed timer during live streaming
+    // 2. 1s elapsed timer during live streaming
     if st.needs_second_timer() {
         if !st.second_timer.running() {
             let ui_w = ui_weak.clone();
             let st_rc = state_rc.clone();
-            let half_tick = Rc::new(RefCell::new(false));
             st.second_timer
-                .start(TimerMode::Repeated, Duration::from_millis(500), move || {
+                .start(TimerMode::Repeated, Duration::from_secs(1), move || {
                     let Some(ui) = ui_w.upgrade() else {
                         return;
                     };
                     let mut st = st_rc.borrow_mut();
-                    st.caret_on = !st.caret_on;
-                    ui.set_caret_on(st.caret_on);
-                    let mut flip = half_tick.borrow_mut();
-                    *flip = !*flip;
-                    if *flip && st.presentation.ready {
+                    if st.presentation.ready {
                         st.elapsed_secs += 1;
                         ui.set_timer_text(SharedString::from(format!(
                             "{}:{:02}",
@@ -570,8 +844,8 @@ fn handle_host_message(
                 if is_new_capture || !st.window_visible {
                     st.last_session_id = state.session_id;
                     st.reset_wave();
+                    st.live_text.reset(ui, false);
                     st.elapsed_secs = 0;
-                    st.caret_on = true;
                 }
                 st.presentation = state;
                 if let Some(p) = placement {
@@ -600,8 +874,8 @@ fn handle_host_message(
                 {
                     if st.last_session_id != 0 {
                         st.reset_wave();
+                        st.live_text.reset(ui, false);
                         st.elapsed_secs = 0;
-                        st.caret_on = true;
                     }
                     st.last_session_id = state.session_id;
                 }
@@ -690,6 +964,7 @@ fn handle_host_message(
                     st.window_visible = false;
                     st.hiding = false;
                     st.reset_wave();
+                    st.live_text.reset(&ui, true);
                     st.presentation.committed = String::new();
                     st.presentation.tentative = String::new();
                     st.presentation.notice = None;
@@ -921,8 +1196,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let ui = OverlayWindow::new()?;
     let state_rc = Rc::new(RefCell::new(RuntimeState::new()));
-    let initial_wave = state_rc.borrow_mut().build_wave_image();
-    ui.set_wave_image(initial_wave);
+    {
+        let mut st = state_rc.borrow_mut();
+        let initial_wave = st.build_wave_image();
+        ui.set_wave_image(initial_wave);
+        ui.set_live_words(st.live_text.model_rc());
+    }
 
     // Wire user interaction callbacks back to host over stdout.
     {
@@ -1144,21 +1423,15 @@ mod visual_tests {
 
         let ui = OverlayWindow::new().unwrap();
         let mut st = RuntimeState::new();
+        ui.set_live_words(st.live_text.model_rc());
         for _ in 0..25 {
             st.wave.advance(1.0 / 60.0, 0.72);
         }
 
         let snap_dir = std::env::var("GRAIN_SNAP_DIR").ok();
 
-        let render_case = |name: &str, w: u32, h: u32, ui: &OverlayWindow, st: &mut RuntimeState| -> Vec<TestPx> {
-            win.set_size(PhysicalSize::new(w * 2, h * 2));
-            win.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
-            win.dispatch_event(WindowEvent::Resized {
-                size: LogicalSize::new(w as f32, h as f32),
-            });
-            sync_ui(ui, st);
-            // Advance past transition duration (500ms) so animations settle.
-            std::thread::sleep(Duration::from_millis(520));
+        let render_frame = |name: Option<&str>, w: u32, h: u32, st: &mut RuntimeState| -> Vec<TestPx> {
+            st.live_text.tick_fades(Instant::now());
             slint::platform::update_timers_and_animations();
             win.request_redraw();
             let sw = (w * 2) as usize;
@@ -1168,7 +1441,7 @@ mod visual_tests {
                 r.render(&mut buf, sw);
             });
             let out = downsample(&buf, sw, w as usize, h as usize);
-            if let Some(ref dir) = snap_dir {
+            if let (Some(ref dir), Some(fname)) = (&snap_dir, name) {
                 let mut ppm = format!("P6\n{} {}\n255\n", w, h).into_bytes();
                 for p in &out {
                     let a = (p.0 >> 24) as u8;
@@ -1180,9 +1453,27 @@ mod visual_tests {
                     ppm.push((g as u16 + (120 * inv) / 255).min(255) as u8);
                     ppm.push((b as u16 + (120 * inv) / 255).min(255) as u8);
                 }
-                let _ = std::fs::write(format!("{dir}\\{name}.ppm"), ppm);
+                let _ = std::fs::write(format!("{dir}\\{fname}.ppm"), ppm);
             }
             out
+        };
+
+        let render_case = |name: &str, w: u32, h: u32, ui: &OverlayWindow, st: &mut RuntimeState| -> Vec<TestPx> {
+            win.set_size(PhysicalSize::new(w * 2, h * 2));
+            win.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
+            win.dispatch_event(WindowEvent::Resized {
+                size: LogicalSize::new(w as f32, h as f32),
+            });
+            sync_ui(ui, st);
+            // Advance past transition duration (500ms) so animations and word fades settle.
+            std::thread::sleep(Duration::from_millis(520));
+            render_frame(Some(name), w, h, st)
+        };
+
+        let bottom_opaque_row = |img: &[TestPx], w: usize, h: usize| -> Option<usize> {
+            (0..h)
+                .rev()
+                .find(|&y| (0..w).any(|x| (img[y * w + x].0 >> 24) > 200))
         };
 
         // 1. Compact dictation pill (266x50)
@@ -1198,19 +1489,78 @@ mod visual_tests {
         assert_eq!(compact[0].0 >> 24, 0, "compact corner must be transparent");
         assert!(compact.iter().filter(|p| (p.0 >> 24) > 200).count() > 4000);
 
-        // 2. Live preview expanded (400x120) — must occupy BOTH upper text region AND bottom control row!
+        // 2. Live preview: start closed -> expand to 1 line -> grow to 2 lines -> 4 lines overflow.
+        // Verify bottom edge stays locked (zero downward push / bounce) AND new words fade in smoothly.
+        win.set_size(PhysicalSize::new(400 * 2, 120 * 2));
+        win.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
+        win.dispatch_event(WindowEvent::Resized {
+            size: LogicalSize::new(400.0, 120.0),
+        });
         st.presentation = OverlayStatePayload {
             visible: true,
             state: "streaming".into(),
             ready: true,
             session_id: 2,
             app_icon_enabled: true,
-            committed: "Hello, my name is Punit and this is".into(),
-            tentative: "live preview in Slint".into(),
             ..Default::default()
         };
-        let live = render_case("2_live_preview", 400, 120, &ui, &mut st);
+        sync_ui(&ui, &mut st);
+        std::thread::sleep(Duration::from_millis(260));
+        let closed_streaming = render_frame(None, 400, 120, &mut st);
+        let baseline_bottom = bottom_opaque_row(&closed_streaming, 400, 120).unwrap();
+        assert_eq!(baseline_bottom, 119, "closed streaming pill must sit flush on bottom row");
+
+        // 2a. First line arrives -> pill expands smoothly while bottom stays locked at 119.
+        st.presentation.committed = "Hello, my name is Punit".into();
+        sync_ui(&ui, &mut st);
+        for step_ms in [60u64, 100, 180, 220] {
+            std::thread::sleep(Duration::from_millis(step_ms));
+            let frame = render_frame(None, 400, 120, &mut st);
+            assert_eq!(
+                bottom_opaque_row(&frame, 400, 120),
+                Some(119),
+                "bottom edge must never shift or bounce during 1-line expansion"
+            );
+        }
+        // All 5 initial words should now be settled at opacity == 1.0.
+        assert_eq!(st.live_text.placed.len(), 5);
+        assert!(st.live_text.placed.iter().all(|w| (w.opacity - 1.0).abs() < 0.01));
+
+        // 2b. Second line arrives -> settled words stay 1.0, new words fade in smoothly, bottom stays locked.
+        st.presentation.committed = "Hello, my name is Punit and this is".into();
+        st.presentation.tentative = "live preview in Slint".into();
+        sync_ui(&ui, &mut st);
+        assert!(
+            st.live_text.placed[..5].iter().all(|w| (w.opacity - 1.0).abs() < 0.01),
+            "previously settled words must remain at opacity 1.0"
+        );
+        assert!(
+            st.live_text.placed[5..].iter().all(|w| w.opacity < 0.15),
+            "newly arrived words must start faded out"
+        );
+
+        std::thread::sleep(Duration::from_millis(120));
+        let midfade = render_frame(Some("2c_live_midfade"), 400, 120, &mut st);
+        assert_eq!(
+            bottom_opaque_row(&midfade, 400, 120),
+            Some(119),
+            "bottom edge must stay locked while growing from 1 to 2 lines (120ms)"
+        );
+        let first_new_opacity = st.live_text.placed[5].opacity;
+        let last_new_opacity = st.live_text.placed.last().unwrap().opacity;
+        assert!(
+            first_new_opacity > 0.3 && first_new_opacity < 0.99,
+            "first new word should be mid-fade at 120ms: {first_new_opacity}"
+        );
+        assert!(
+            last_new_opacity > 0.0 && last_new_opacity < first_new_opacity,
+            "later new words should smoothly trail earlier ones: first={first_new_opacity}, last={last_new_opacity}"
+        );
+
+        std::thread::sleep(Duration::from_millis(450));
+        let live = render_frame(Some("2_live_preview"), 400, 120, &mut st);
         assert_eq!(live[0].0 >> 24, 0, "live top-left corner must be transparent");
+        assert_eq!(bottom_opaque_row(&live, 400, 120), Some(119));
         let bottom_row_opaque = live[400 * 100..400 * 118].iter().filter(|p| (p.0 >> 24) > 200).count();
         let text_area_bright = live[400 * 35..400 * 75]
             .iter()
@@ -1218,6 +1568,14 @@ mod visual_tests {
             .count();
         assert!(bottom_row_opaque > 2000, "live control row must sit at bottom edge: {bottom_row_opaque}");
         assert!(text_area_bright > 100, "live preview text must be visible above control row: {text_area_bright}");
+
+        // 2d. 4-line overflow test -> smooth scroll + top fade, bottom still locked at 119.
+        st.presentation.committed = "Hello, my name is Punit and this is live preview in Slint which keeps growing smoothly across multiple lines without bouncing or glitching at the bottom edge of the card".into();
+        st.presentation.tentative = "even when it scrolls".into();
+        sync_ui(&ui, &mut st);
+        std::thread::sleep(Duration::from_millis(520));
+        let overflow = render_frame(Some("2d_live_overflow"), 400, 120, &mut st);
+        assert_eq!(bottom_opaque_row(&overflow, 400, 120), Some(119));
 
         // 3. Dictionary offer (400x176) — buttons must sit in lower half!
         st.presentation = OverlayStatePayload {
