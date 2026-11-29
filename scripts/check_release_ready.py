@@ -108,8 +108,7 @@ def main() -> int:
 
     # 5. Helper exes must be installed beside Grain's exe. Dev builds have them
     #    lying around, so a release without one looks fine until a user needs
-    #    it: Grain Pilot says "The browser host is missing", Recall's AI-apps
-    #    settings say the MCP reader is missing.
+    #    it: Recall's AI-apps settings say the MCP reader is missing.
     helpers = read_json(HELPERS_CONF)
     bundled = ((helpers.get("bundle") or {}).get("resources") or {}).values()
     workflow = RELEASE_WORKFLOW.read_text(encoding="utf-8")
@@ -119,7 +118,6 @@ def main() -> int:
             f"{HELPERS_CONF.name} -- no helper exe would be installed"
         )
     for package, feature in (
-        ("grain-browser-host", "Grain Pilot"),
         ("grain-recall-mcp", "Recall's AI apps (MCP)"),
     ):
         if f"{package}.exe" not in bundled:

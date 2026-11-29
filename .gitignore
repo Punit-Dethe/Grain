@@ -83,16 +83,17 @@ production-keys/
 # Reference projects
 Refrence/
 
-# Python bytecode
+# Python bytecode (scripts/)
 __pycache__/
 *.pyc
 
-# Local planning documents
-docs/
-# Public release notes are versioned and read by the Windows release workflow.
-!docs/
-docs/*
-!docs/releases/
+# Keep local drafts out of Git. Maintained references and CI release notes are versioned.
+/docs/*
+!/docs/ARCHITECTURE.md
+!/docs/BUILD.md
+!/docs/TRANSCRIBE-CPP-FORK.md
+!/docs/releases/
+!/docs/troubleshooting/
 
 # Persistent Agent harness definitions are versioned; builds/runs are disposable.
 /tests/agent-harness/.build/
@@ -107,4 +108,7 @@ __pycache__/
 
 # Website repository (separate git repo)
 website/
+
+# Standalone Grain Pilot MCP repository (separate git repo)
+/grain-pilot/
 

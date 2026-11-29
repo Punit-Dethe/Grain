@@ -1,5 +1,4 @@
-//! [GRAIN] Lexical first-round tools and combined discovery recovery
-//! (`docs/Extensions 2.0/PLAN.md` Amendment D).
+//! [GRAIN] Lexical first-round tools and combined discovery recovery.
 //!
 //! The bridge between the pure directory/exposure layer in `grain-core` and the
 //! Agent's live tool loop (`agent::run_with_tools`). It:
@@ -142,7 +141,7 @@ pub fn prune_disabled(app: &AppHandle, session: &mut CapabilitySession) {
 }
 
 /// Whether an Agent tool provider is on: an MCP connection or a compiled
-/// provider (Grain Pilot, Grain Recall).
+/// provider (Grain Recall).
 pub(crate) fn extension_enabled(app: &AppHandle, extension_id: &str) -> bool {
     crate::grain_compiled_tools::enabled(app, extension_id)
         .unwrap_or_else(|| crate::grain_mcp::is_enabled_extension(app, extension_id))

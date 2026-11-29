@@ -425,7 +425,7 @@ async function launchHost() {
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-address=127.0.0.1 --remote-debugging-port=${cdpPort}`,
       WEBVIEW2_USER_DATA_FOLDER: join(root, "data/webview"),
       RUST_LOG:
-        "warn,handy_app_lib=info,handy_app_lib::shortcut::handy_keys=debug",
+        "warn,grain_app_lib=info,grain_app_lib::shortcut::handy_keys=debug",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });

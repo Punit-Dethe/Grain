@@ -6,7 +6,7 @@
     <a href="https://github.com/Punit-Dethe/Grain/releases">Download</a> ·
     <a href="#getting-started">Get started</a> ·
     <a href="#help-shape-where-grain-goes">Share an idea</a> ·
-    <a href="BUILD.md">Build from source</a>
+    <a href="docs/BUILD.md">Build from source</a>
   </p>
 </div>
 
@@ -139,9 +139,9 @@ bun install
 bun run tauri dev
 ```
 
-- [Build guide](BUILD.md): prerequisites, platform notes, release builds
-- [Contributing](CONTRIBUTING.md) and [translations](CONTRIBUTING_TRANSLATIONS.md)
-- [Handy upstream tracking](https://punit-dethe.github.io/Grain/)
+- [Architecture](docs/ARCHITECTURE.md) explains the app, capture, and inference boundaries.
+- [Build guide](docs/BUILD.md) covers prerequisites, platform notes, and release builds.
+- [Upstream maintenance](Upstream/UPSTREAM.md) covers the Handy integration.
 
 ## License
 
