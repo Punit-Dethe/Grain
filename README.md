@@ -34,7 +34,7 @@ Grain does a few different jobs. Most people start with one and grow into the re
 | Turn rough speech into polished writing             | [AI cleanup](#ai-cleanup-optional) |
 | Ask for things out loud: rewrite, explain, look up  | [Agent](#agent)                    |
 | Capture meetings and calls without taking notes     | [Recall](#recall-meetings)         |
-| Let the Agent use your apps with mcp, like GitHub and Notion | [Extensions](#extensions)          |
+| Let the Agent use your apps (with mcp), like GitHub and Notion | [Extensions](#extensions)          |
 | Teach Grain your names, phrases and writing style   | [Personalize](#personalize)        |
 
 Everything beyond plain dictation is optional. Turn on what helps you and ignore the rest; switched-off features don't run in the background.
