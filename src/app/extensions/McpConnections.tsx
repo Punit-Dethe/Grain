@@ -7,15 +7,31 @@ import {
   useState,
   type FormEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
-import { Globe, Plus, Server, Terminal, X } from "lucide-react";
+import {
+  Check,
+  ChevronRight,
+  Copy,
+  Eye,
+  EyeOff,
+  Globe,
+  Loader2,
+  Plus,
+  Server,
+  Settings2,
+  Terminal,
+  X,
+  Zap,
+} from "lucide-react";
 import {
   commands,
   type ConnectionView,
   type McpProviderStatus,
 } from "@/bindings";
+import { Switch } from "@/components/ui/Switch";
 import { signInCancelled, unwrapResult } from "./extensionRuntime";
-import "./mcp-presets.css";
+import "./extensions.css";
 import "./mcp-connections.css";
 
 type Connection = ConnectionView;
@@ -26,7 +42,7 @@ type AccountStatus = Pick<
 type Row = Connection & { account?: AccountStatus; statusError?: string };
 type Transport = "stdio" | "local-http" | "remote";
 /** `stored`: the vault already holds a value; a blank field keeps it. */
-type EnvRow = { key: string; value: string; stored: boolean };
+type EnvRow = { key: string; value: string; stored: boolean; shown: boolean };
 type Draft = {
   transport: Transport;
   name: string;
@@ -38,24 +54,40 @@ type Draft = {
   cwd: string;
   env: EnvRow[];
 };
+type Tone = "on" | "standby" | "off" | "warn" | "error";
+type Run = (
+  id: string,
+  action: () => Promise<unknown>,
+  onError?: (message: string) => void,
+) => Promise<boolean>;
 
-const TRANSPORTS: { value: Transport; label: string; hint: string }[] = [
+const TRANSPORTS: {
+  value: Transport;
+  label: string;
+  hint: string;
+  Icon: typeof Terminal;
+}[] = [
   {
     value: "stdio",
-    label: "Local command",
-    hint: "Runs a program on this PC, such as npx or uvx.",
+    label: "Command",
+    hint: "Grain runs a program on this PC, such as npx or uvx, when the Agent needs it.",
+    Icon: Terminal,
   },
   {
     value: "local-http",
     label: "Local URL",
-    hint: "A server already running on this PC at localhost.",
+    hint: "A server that is already running on this PC.",
+    Icon: Server,
   },
   {
     value: "remote",
     label: "Remote URL",
-    hint: "An HTTPS server on the internet, using Streamable HTTP.",
+    hint: "An HTTPS server on the internet. Sign-in happens in your browser.",
+    Icon: Globe,
   },
 ];
+
+const REDIRECT_URI = "http://127.0.0.1:31938/mcp/oauth/callback";
 
 const CONFIG_EXAMPLE = `{
   "mcpServers": {
@@ -69,6 +101,9 @@ const CONFIG_EXAMPLE = `{
 const owner = (row: Connection) => [row.id, row.revision] as const;
 const cancelSignIn = (row: Connection) =>
   commands.mcpCancelSignIn("configured-" + row.id).then(unwrapResult);
+/** Error text without the "Error: " prefix that `String(error)` adds. */
+const messageOf = (reason: unknown) =>
+  reason instanceof Error ? reason.message : String(reason);
 
 const emptyDraft = (): Draft => ({
   transport: "stdio",
@@ -89,8 +124,18 @@ const draftFrom = (row: Connection): Draft => ({
   command: row.command ?? "",
   args: row.args.join("\n"),
   cwd: row.cwd ?? "",
-  env: row.envKeys.map((key) => ({ key, value: "", stored: true })),
+  env: row.envKeys.map((key) => ({
+    key,
+    value: "",
+    stored: true,
+    shown: false,
+  })),
 });
+
+const argsOf = (draft: Draft) =>
+  draft.args.split(/\r?\n/).filter((arg) => arg.trim());
+const envKeysOf = (draft: Draft) =>
+  draft.env.map((item) => item.key.trim()).filter(Boolean);
 
 /** Grain's definition JSON plus the env values typed in this form. Headers and
  * the OAuth client are kept from the edited row; the form does not change them. */
@@ -100,7 +145,7 @@ function definitionOf(draft: Draft, row: Connection | null) {
   const headers =
     kept && Object.keys(kept.headers).length ? { headers: kept.headers } : {};
   if (draft.transport === "stdio") {
-    const envKeys = draft.env.map((item) => item.key.trim()).filter(Boolean);
+    const envKeys = envKeysOf(draft);
     const env = Object.fromEntries(
       draft.env
         .filter((item) => item.key.trim() && item.value)
@@ -110,7 +155,7 @@ function definitionOf(draft: Draft, row: Connection | null) {
       transport: "stdio",
       name,
       command: draft.command.trim(),
-      args: draft.args.split(/\r?\n/).filter((arg) => arg.trim()),
+      args: argsOf(draft),
       ...(draft.cwd.trim() ? { cwd: draft.cwd.trim() } : {}),
       ...(envKeys.length ? { envKeys } : {}),
     };
@@ -132,46 +177,73 @@ function definitionOf(draft: Draft, row: Connection | null) {
   return { json: JSON.stringify(definition), env: {} };
 }
 
+/** Mirrors the backend's account-binding check, so the form can say in advance
+ * when saving will sign the server out and switch it off. */
+function bindingChanges(draft: Draft, row: Connection) {
+  if (draft.transport !== row.transport) return true;
+  if (draft.transport === "stdio") {
+    const keys = envKeysOf(draft);
+    return (
+      draft.command.trim() !== (row.command ?? "") ||
+      argsOf(draft).join("\n") !== row.args.join("\n") ||
+      draft.cwd.trim() !== (row.cwd ?? "") ||
+      keys.length !== row.envKeys.length ||
+      keys.some((key, at) => key !== row.envKeys[at])
+    );
+  }
+  return (
+    draft.url.trim() !== row.url ||
+    (draft.transport === "remote" &&
+      draft.authentication !== row.authentication)
+  );
+}
+
 /** Display only: the command as a person would type it. */
 const commandLine = (row: Connection) =>
   [row.command ?? "", ...row.args]
     .map((part) => (/\s/.test(part) ? `"${part}"` : part))
     .join(" ");
 
-const TransportIcon = ({ transport }: { transport: string }) =>
-  transport === "stdio" ? (
-    <Terminal size={17} />
-  ) : transport === "local-http" ? (
-    <Server size={17} />
-  ) : (
-    <Globe size={17} />
-  );
+const TransportIcon = ({
+  transport,
+  size = 17,
+}: {
+  transport: string;
+  size?: number;
+}) => {
+  const Icon =
+    TRANSPORTS.find((item) => item.value === transport)?.Icon ?? Globe;
+  return <Icon size={size} strokeWidth={1.7} aria-hidden="true" />;
+};
 
-function statusText(row: Row): string {
-  if (row.statusError) return row.statusError;
-  const switched = row.account?.enabled
-    ? "Enabled"
-    : row.account
-      ? "Disabled"
-      : "Status unavailable";
+const needsSignIn = (row: Row) =>
+  row.transport === "remote" &&
+  row.authentication === "oauth" &&
+  !row.account?.connected;
+
+function statusOf(row: Row): { tone: Tone; text: string; detail?: string } {
+  if (row.statusError)
+    return {
+      tone: "error",
+      text: "Status unavailable",
+      detail: row.statusError,
+    };
+  const enabled = Boolean(row.account?.enabled);
   if (row.transport === "stdio") {
-    const runtime = row.runtime.lastError
-      ? `Could not start: ${row.runtime.lastError.split("\n")[0]}`
-      : row.runtime.running
-        ? "Running"
-        : "Starts when the Agent needs it";
-    return `${runtime} · ${switched}`;
+    if (row.runtime.lastError)
+      return {
+        tone: "error",
+        text: "Couldn't start",
+        detail: row.runtime.lastError,
+      };
+    if (row.runtime.running) return { tone: "on", text: "Running" };
+    return enabled
+      ? { tone: "standby", text: "Starts when needed" }
+      : { tone: "off", text: "Off" };
   }
-  if (row.transport === "local-http") return `Runs on this PC · ${switched}`;
-  if (row.account?.connected) return switched;
-  const account =
-    row.authentication === "none"
-      ? "No account needed"
-      : row.account?.state === "needs_client_credentials" ||
-          row.account?.state === "disconnected"
-        ? "Sign in to connect your account"
-        : (row.account?.state.replace(/_/g, " ") ?? "");
-  return `${account} · ${switched}`;
+  if (needsSignIn(row)) return { tone: "warn", text: "Sign in to use" };
+  if (!enabled) return { tone: "off", text: "Off" };
+  return { tone: "on", text: row.transport === "remote" ? "Connected" : "On" };
 }
 
 export function McpConnections({
@@ -182,9 +254,9 @@ export function McpConnections({
   children,
 }: {
   query: string;
-  /** Page title block; it shares a row with "Add custom MCP" and stays fixed while the page scrolls. */
+  /** Page title block; it shares a row with "Add server" and stays fixed while the page scrolls. */
   header?: ReactNode;
-  /** Page-wide actions placed before "Add custom MCP". */
+  /** Page-wide actions placed before "Add server". */
   actions?: ReactNode;
   /** Fixed row under the title (search and page-wide actions). */
   toolbar?: ReactNode;
@@ -197,12 +269,8 @@ export function McpConnections({
   const [busy, setBusy] = useState<string | null>(null);
   const [connecting, setConnecting] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
-  const [editing, setEditing] = useState<Connection | null>(null);
-  const [adding, setAdding] = useState(false);
-  const [pasting, setPasting] = useState(false);
-  const [config, setConfig] = useState("");
-  const [draft, setDraft] = useState<Draft>(emptyDraft);
-  const [removing, setRemoving] = useState<string | null>(null);
+  /** Open dialog: `null` id adds a server, an id edits that one. */
+  const [dialog, setDialog] = useState<{ id: string | null } | null>(null);
   const [trusting, setTrusting] = useState<string | null>(null);
   const [tests, setTests] = useState<
     Record<string, { ok: boolean; text: string }>
@@ -213,30 +281,11 @@ export function McpConnections({
   const pendingSignIn = useRef<Connection | null>(null);
   const cancelActive = useRef(false);
   const addButton = useRef<HTMLButtonElement>(null);
-  const returnFocus = useRef<HTMLButtonElement | null>(null);
-  const confirmButton = useRef<HTMLButtonElement | null>(null);
-
-  const patch = (change: Partial<Draft>) =>
-    setDraft((current) => ({ ...current, ...change }));
-  const patchEnv = (index: number, change: Partial<EnvRow>) =>
-    setDraft((current) => ({
-      ...current,
-      env: current.env.map((item, at) =>
-        at === index ? { ...item, ...change } : item,
-      ),
-    }));
+  const trustButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    if (removing || trusting) confirmButton.current?.focus();
-  }, [removing, trusting]);
-
-  useEffect(() => {
-    if (!adding && !removing && !trusting && !busy && returnFocus.current) {
-      const target = returnFocus.current;
-      returnFocus.current = null;
-      (target.isConnected ? target : addButton.current)?.focus();
-    }
-  }, [adding, removing, trusting, busy]);
+    if (trusting) trustButton.current?.focus();
+  }, [trusting]);
 
   const refresh = useCallback(async () => {
     const serial = ++request.current;
@@ -251,7 +300,7 @@ export function McpConnections({
             ),
           };
         } catch (reason) {
-          return { ...row, statusError: String(reason) };
+          return { ...row, statusError: messageOf(reason) };
         }
       }),
     );
@@ -261,7 +310,7 @@ export function McpConnections({
   useEffect(() => {
     live.current = true;
     void refresh()
-      .catch((reason) => live.current && setError(String(reason)))
+      .catch((reason) => live.current && setError(messageOf(reason)))
       .finally(() => live.current && setLoading(false));
     return () => {
       live.current = false;
@@ -271,25 +320,28 @@ export function McpConnections({
     };
   }, [refresh]);
 
-  const run = async (id: string, action: () => Promise<unknown>) => {
-    if (active.current) return;
+  const run: Run = async (id, action, onError = setError) => {
+    if (active.current) return false;
     active.current = true;
     setBusy(id);
     setError(null);
+    let ok = true;
     try {
       await action();
     } catch (reason) {
-      if (live.current) setError(String(reason));
+      ok = false;
+      if (live.current) onError(messageOf(reason));
     } finally {
       if (live.current) {
         await refresh().catch(
           (reason) =>
-            live.current && setError((current) => current ?? String(reason)),
+            live.current && setError((current) => current ?? messageOf(reason)),
         );
         if (live.current) setBusy(null);
       }
       active.current = false;
     }
+    return ok;
   };
 
   const connect = (row: Connection) =>
@@ -313,7 +365,7 @@ export function McpConnections({
     try {
       await cancelSignIn(row);
     } catch (reason) {
-      if (live.current) setError(String(reason));
+      if (live.current) setError(messageOf(reason));
     } finally {
       cancelActive.current = false;
       if (live.current) setCancelling(false);
@@ -335,69 +387,210 @@ export function McpConnections({
         const count = unwrapResult(
           await commands.mcpConnectionTest(...owner(row)),
         );
-        result = {
-          ok: true,
-          text: `Works · ${count} tool${count === 1 ? "" : "s"}`,
-        };
+        result = { ok: true, text: `${count} tool${count === 1 ? "" : "s"}` };
       } catch (reason) {
-        result = { ok: false, text: String(reason) };
+        result = { ok: false, text: messageOf(reason) };
       }
       if (live.current)
         setTests((current) => ({ ...current, [row.id]: result }));
     });
 
-  const openForm = (row: Connection | null, trigger: HTMLButtonElement) => {
-    returnFocus.current = trigger;
-    setEditing(row);
-    setAdding(true);
-    setPasting(false);
-    setConfig("");
-    setDraft(row ? draftFrom(row) : emptyDraft());
-    setError(null);
-  };
-
-  const save = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    void run("form", async () => {
-      if (pasting) {
-        unwrapResult(await commands.mcpConnectionImportBundle(config));
-      } else {
-        const { json, env } = definitionOf(draft, editing);
-        unwrapResult(
-          await (editing
-            ? commands.mcpConnectionReplace(...owner(editing), json, env)
-            : commands.mcpConnectionImport(json, env)),
-        );
-      }
-      if (live.current) setAdding(false);
-    });
-  };
-
-  const saveClient = (event: FormEvent<HTMLFormElement>, row: Connection) => {
-    event.preventDefault();
-    if (active.current) return;
-    const data = new FormData(event.currentTarget);
-    const clientId = String(data.get("clientId") ?? "");
-    const clientSecret = String(data.get("clientSecret") ?? "");
-    event.currentTarget.reset();
-    void run(row.id, () =>
-      commands
-        .mcpConnectionSetClientCredentials(
-          ...owner(row),
-          clientId,
-          clientSecret,
-        )
-        .then(unwrapResult),
-    );
-  };
+  const dismissTest = (id: string) => setTests(({ [id]: _, ...rest }) => rest);
 
   const matching = rows.filter((row) =>
     `${row.name} ${row.url} ${row.command ?? ""}`
       .toLowerCase()
       .includes(query.toLowerCase().trim()),
   );
-  const kind = TRANSPORTS.find((item) => item.value === draft.transport);
   const disabled = busy !== null;
+  const editing = dialog?.id
+    ? (rows.find((row) => row.id === dialog.id) ?? null)
+    : null;
+
+  const list = matching.map((row) => {
+    const status = statusOf(row);
+    const result = tests[row.id];
+    const signIn = needsSignIn(row);
+    const enabled = Boolean(row.account?.enabled);
+    const testing = busy === row.id && !connecting;
+    return (
+      <div className="mcp-item" key={row.id}>
+        <div className="ext-row mcp-row" data-off={!enabled || undefined}>
+          <span className="ext-logo">
+            <TransportIcon transport={row.transport} />
+          </span>
+          <div className="ext-row-copy">
+            <h3>{row.name}</h3>
+            <p className="mcp-meta">
+              <span
+                className="mcp-status"
+                data-tone={result && !result.ok ? "error" : status.tone}
+                title={status.detail}
+              >
+                {result && !result.ok ? "Test failed" : status.text}
+              </span>
+              {result?.ok && (
+                <span className="mcp-tools">
+                  <Check size={12} strokeWidth={2.4} aria-hidden="true" />
+                  {result.text}
+                </span>
+              )}
+              <span className="mcp-target">
+                {row.transport === "stdio" ? commandLine(row) : row.url}
+              </span>
+            </p>
+          </div>
+          <div className="mcp-row-actions">
+            {!signIn && (
+              <button
+                className="button ghost mcp-icon-button ext-quiet-action"
+                type="button"
+                title="Test connection"
+                aria-label={`Test ${row.name}`}
+                data-busy={testing || undefined}
+                disabled={disabled}
+                onClick={() => test(row)}
+              >
+                {testing ? (
+                  <Loader2 size={15} className="mcp-spin" aria-hidden="true" />
+                ) : (
+                  <Zap size={15} aria-hidden="true" />
+                )}
+              </button>
+            )}
+            <button
+              className="button ghost mcp-icon-button ext-quiet-action"
+              type="button"
+              title="Settings"
+              aria-label={`Settings for ${row.name}`}
+              disabled={disabled}
+              onClick={() => setDialog({ id: row.id })}
+            >
+              <Settings2 size={15} aria-hidden="true" />
+            </button>
+            {connecting === row.id ? (
+              <button
+                className="button mcp-pill"
+                type="button"
+                disabled={cancelling}
+                onClick={() => void cancel(row)}
+              >
+                {cancelling ? "Cancelling…" : "Cancel sign-in"}
+              </button>
+            ) : signIn ? (
+              <button
+                className="button primary mcp-pill"
+                type="button"
+                disabled={disabled}
+                onClick={() => connect(row)}
+              >
+                Sign in
+              </button>
+            ) : (
+              row.account && (
+                <Switch
+                  checked={enabled}
+                  disabled={disabled}
+                  ariaLabel={`Use ${row.name}`}
+                  onChange={(on) => {
+                    if (on && row.transport === "stdio") setTrusting(row.id);
+                    else setEnabled(row, on);
+                  }}
+                />
+              )
+            )}
+          </div>
+        </div>
+        {trusting === row.id && (
+          <div className="mcp-note" role="group" aria-label="Allow command">
+            <Terminal size={15} aria-hidden="true" />
+            <div className="mcp-note-copy">
+              <p>Let Grain run this on your PC?</p>
+              <code>{commandLine(row)}</code>
+              <p className="mcp-note-fine">
+                It starts only when the Agent uses its tools, and stops after a
+                few idle minutes.
+              </p>
+            </div>
+            <div className="mcp-note-actions">
+              <button
+                type="button"
+                className="button ghost mcp-pill"
+                disabled={disabled}
+                onClick={() => setTrusting(null)}
+              >
+                Cancel
+              </button>
+              <button
+                ref={trustButton}
+                type="button"
+                className="button primary mcp-pill"
+                disabled={disabled}
+                onClick={() => setEnabled(row, true)}
+              >
+                Allow and turn on
+              </button>
+            </div>
+          </div>
+        )}
+        {result && !result.ok && (
+          <div className="mcp-note" data-tone="error" role="status">
+            <Zap size={15} aria-hidden="true" />
+            <pre className="mcp-note-log">{result.text}</pre>
+            <button
+              type="button"
+              className="button ghost mcp-icon-button"
+              aria-label="Dismiss test result"
+              onClick={() => dismissTest(row.id)}
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  });
+
+  const section = (loading || rows.length > 0 || !query.trim()) && (
+    <section className="ext-section mcp-section" aria-labelledby={titleId}>
+      <h2 className="ext-label" id={titleId}>
+        Your MCP servers
+      </h2>
+      {loading ? (
+        <p className="ext-feedback" role="status">
+          Loading your servers…
+        </p>
+      ) : rows.length === 0 ? (
+        <div className="mcp-empty">
+          <span className="mcp-empty-marks" aria-hidden="true">
+            <Terminal size={15} strokeWidth={1.7} />
+            <Server size={15} strokeWidth={1.7} />
+            <Globe size={15} strokeWidth={1.7} />
+          </span>
+          <div className="mcp-empty-copy">
+            <h3>Bring your own tools</h3>
+            <p>
+              Run a command like npx, point at a server on this PC, or paste a
+              config from another app.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="button mcp-pill"
+            disabled={disabled}
+            onClick={() => setDialog({ id: null })}
+          >
+            <Plus size={14} aria-hidden="true" />
+            Add server
+          </button>
+        </div>
+      ) : matching.length === 0 ? (
+        <p className="ext-feedback">No servers match your search.</p>
+      ) : (
+        <div className="ext-list mcp-list">{list}</div>
+      )}
+    </section>
+  );
 
   return (
     <>
@@ -410,566 +603,764 @@ export function McpConnections({
               ref={addButton}
               type="button"
               className="button"
-              disabled={disabled || adding}
-              onClick={(event) => openForm(null, event.currentTarget)}
+              disabled={disabled || dialog !== null}
+              onClick={() => setDialog({ id: null })}
             >
               <Plus size={15} aria-hidden="true" />
-              Add custom MCP
+              Add server
             </button>
           </div>
         </div>
         {toolbar}
       </div>
       {error && (
-        <p className="extension-inline-error mcp-custom-error" role="alert">
+        <p className="extension-inline-error ext-error" role="alert">
           {error}
         </p>
       )}
-      {adding && (
-        <form
-          className="mcp-connection-form mcp-inline-form"
-          onSubmit={save}
-          aria-label={editing ? "Edit MCP connection" : "Add an MCP connection"}
-        >
-          <div className="mcp-form-heading">
-            <h3>
-              {editing ? `Edit ${editing.name}` : "Add an MCP connection"}
-            </h3>
-            {!editing && (
-              <button
-                type="button"
-                className="button ghost"
-                disabled={disabled}
-                onClick={() => {
-                  setPasting(!pasting);
-                  setError(null);
-                }}
-              >
-                {pasting ? "Fill in a form instead" : "Paste a config instead"}
-              </button>
-            )}
-          </div>
-          {pasting ? (
-            <label>
-              Config from Claude Desktop, Cursor or VS Code
-              <textarea
-                required
-                autoFocus
-                rows={9}
-                maxLength={65536}
-                spellCheck={false}
-                placeholder={CONFIG_EXAMPLE}
-                value={config}
-                disabled={disabled}
-                onChange={(event) => setConfig(event.target.value)}
-              />
-              <small>
-                Paste the whole "mcpServers" block. Every server in it is added,
-                switched off. Values under "env" go to the system vault.
-              </small>
-            </label>
-          ) : (
-            <>
-              <label>
-                Type
-                <select
-                  value={draft.transport}
-                  disabled={disabled}
-                  onChange={(event) =>
-                    patch({ transport: event.target.value as Transport })
-                  }
-                >
-                  {TRANSPORTS.map((item) => (
-                    <option key={item.value} value={item.value}>
-                      {item.label}
-                    </option>
-                  ))}
-                </select>
-                <small>{kind?.hint}</small>
-              </label>
-              <label>
-                Name
-                <input
-                  required
-                  value={draft.name}
-                  placeholder="e.g. Team tools"
-                  maxLength={120}
-                  autoFocus
-                  disabled={disabled}
-                  onChange={(event) => patch({ name: event.target.value })}
-                />
-              </label>
-              {draft.transport === "stdio" ? (
+      {children(section)}
+      {dialog && (dialog.id === null || editing) && (
+        <ServerDialog
+          key={dialog.id ?? "new"}
+          row={editing}
+          busy={busy}
+          run={run}
+          fallbackFocus={addButton}
+          onClose={() => setDialog(null)}
+          onSignIn={(row) => {
+            setDialog(null);
+            connect(row);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+/** Add or edit one server. The dialog owns its draft and its own error line;
+ * every backend call goes through the page's `run` so only one runs at a time. */
+function ServerDialog({
+  row,
+  busy,
+  run,
+  fallbackFocus,
+  onClose,
+  onSignIn,
+}: {
+  row: Row | null;
+  busy: string | null;
+  run: Run;
+  fallbackFocus: RefObject<HTMLButtonElement | null>;
+  onClose: () => void;
+  onSignIn: (row: Row) => void;
+}) {
+  const id = useId();
+  const formId = `${id}-form`;
+  const dialogRef = useRef<HTMLElement>(null);
+  const [draft, setDraft] = useState<Draft>(() =>
+    row ? draftFrom(row) : emptyDraft(),
+  );
+  const [pasting, setPasting] = useState(false);
+  const [config, setConfig] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [advanced, setAdvanced] = useState(false);
+  const [armed, setArmed] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const disabled = busy !== null;
+  const kind = TRANSPORTS.find((item) => item.value === draft.transport)!;
+  const oauth = row?.transport === "remote" && row.authentication === "oauth";
+
+  const patch = (change: Partial<Draft>) =>
+    setDraft((current) => ({ ...current, ...change }));
+  const patchEnv = (index: number, change: Partial<EnvRow>) =>
+    setDraft((current) => ({
+      ...current,
+      env: current.env.map((item, at) =>
+        at === index ? { ...item, ...change } : item,
+      ),
+    }));
+
+  useEffect(() => {
+    const returnTo = document.activeElement as HTMLElement | null;
+    dialogRef.current
+      ?.querySelector<HTMLElement>("[data-dialog-initial-focus]")
+      ?.focus();
+    return () => {
+      const target = returnTo?.isConnected ? returnTo : fallbackFocus.current;
+      target?.focus();
+    };
+  }, [fallbackFocus]);
+
+  useEffect(() => {
+    if (pasting)
+      dialogRef.current
+        ?.querySelector<HTMLElement>("[data-paste-focus]")
+        ?.focus();
+  }, [pasting]);
+
+  useEffect(() => {
+    if (!armed) return;
+    const timer = window.setTimeout(() => setArmed(false), 4000);
+    return () => window.clearTimeout(timer);
+  }, [armed]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !busy) {
+        event.stopPropagation();
+        onClose();
+      }
+      if (event.key !== "Tab") return;
+      const focusable = dialogRef.current?.querySelectorAll<HTMLElement>(
+        "button:not(:disabled), input:not(:disabled), textarea:not(:disabled)",
+      );
+      if (!focusable?.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [busy, onClose]);
+
+  const save = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setError(null);
+    void run(
+      "form",
+      async () => {
+        if (pasting) {
+          unwrapResult(await commands.mcpConnectionImportBundle(config));
+        } else {
+          const { json, env } = definitionOf(draft, row);
+          unwrapResult(
+            await (row
+              ? commands.mcpConnectionReplace(...owner(row), json, env)
+              : commands.mcpConnectionImport(json, env)),
+          );
+        }
+      },
+      setError,
+    ).then((ok) => ok && onClose());
+  };
+
+  const remove = () => {
+    if (!row) return;
+    if (!armed) return setArmed(true);
+    void run(
+      row.id,
+      () => commands.mcpConnectionRemove(...owner(row)).then(unwrapResult),
+      setError,
+    ).then((ok) => ok && onClose());
+  };
+
+  const saveClient = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!row) return;
+    const data = new FormData(event.currentTarget);
+    const clientId = String(data.get("clientId") ?? "");
+    const clientSecret = String(data.get("clientSecret") ?? "");
+    event.currentTarget.reset();
+    void run(
+      row.id,
+      () =>
+        commands
+          .mcpConnectionSetClientCredentials(
+            ...owner(row),
+            clientId,
+            clientSecret,
+          )
+          .then(unwrapResult),
+      setError,
+    );
+  };
+
+  const copyRedirect = () =>
+    void navigator.clipboard.writeText(REDIRECT_URI).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    });
+
+  const resets = row !== null && !pasting && bindingChanges(draft, row);
+  const advancedSummary = [
+    draft.cwd.trim() && "working folder",
+    draft.env.length &&
+      `${draft.env.length} variable${draft.env.length === 1 ? "" : "s"}`,
+  ]
+    .filter(Boolean)
+    .join(", ");
+
+  return (
+    <div
+      className="mcp-dialog-backdrop"
+      role="presentation"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !busy) onClose();
+      }}
+    >
+      <section
+        ref={dialogRef}
+        className="mcp-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={`${id}-title`}
+        aria-describedby={`${id}-description`}
+      >
+        <header className="mcp-dialog-head">
+          <span className="ext-logo mcp-dialog-logo">
+            <TransportIcon
+              transport={pasting ? "stdio" : draft.transport}
+              size={18}
+            />
+          </span>
+          <div className="mcp-dialog-heading">
+            <h2 id={`${id}-title`}>
+              {row ? row.name : pasting ? "Paste a config" : "Add MCP server"}
+            </h2>
+            <p id={`${id}-description`}>
+              {row ? (
+                "Change how Grain reaches this server."
+              ) : pasting ? (
                 <>
-                  <label>
-                    Command
-                    <input
-                      required
-                      value={draft.command}
-                      placeholder="npx"
-                      spellCheck={false}
-                      disabled={disabled}
-                      onChange={(event) =>
-                        patch({ command: event.target.value })
-                      }
-                    />
-                  </label>
-                  <label>
-                    Arguments
-                    <textarea
-                      rows={3}
-                      value={draft.args}
-                      placeholder={"-y\n@modelcontextprotocol/server-memory"}
-                      spellCheck={false}
-                      disabled={disabled}
-                      onChange={(event) => patch({ args: event.target.value })}
-                    />
-                    <small>One per line.</small>
-                  </label>
-                  <label>
-                    Working folder (optional)
-                    <input
-                      value={draft.cwd}
-                      placeholder="C:\Projects\tools"
-                      spellCheck={false}
-                      disabled={disabled}
-                      onChange={(event) => patch({ cwd: event.target.value })}
-                    />
-                  </label>
-                  <fieldset className="mcp-env" disabled={disabled}>
-                    <legend>Environment variables</legend>
-                    {draft.env.map((item, index) => (
-                      <div className="mcp-env-row" key={index}>
-                        <input
-                          aria-label="Variable name"
-                          value={item.key}
-                          placeholder="API_KEY"
-                          spellCheck={false}
-                          readOnly={item.stored}
-                          onChange={(event) =>
-                            patchEnv(index, { key: event.target.value })
-                          }
-                        />
-                        <input
-                          aria-label={`Value for ${item.key || "variable"}`}
-                          type="password"
-                          autoComplete="new-password"
-                          value={item.value}
-                          placeholder={
-                            item.stored
-                              ? "Saved · leave blank to keep"
-                              : "Value"
-                          }
-                          onChange={(event) =>
-                            patchEnv(index, { value: event.target.value })
-                          }
-                        />
-                        <button
-                          type="button"
-                          className="button ghost"
-                          aria-label={`Remove ${item.key || "variable"}`}
-                          onClick={() =>
-                            patch({
-                              env: draft.env.filter((_, at) => at !== index),
-                            })
-                          }
-                        >
-                          <X size={14} aria-hidden="true" />
-                        </button>
-                      </div>
-                    ))}
-                    <button
-                      type="button"
-                      className="button ghost"
-                      onClick={() =>
-                        patch({
-                          env: [
-                            ...draft.env,
-                            { key: "", value: "", stored: false },
-                          ],
-                        })
-                      }
-                    >
-                      Add variable
-                    </button>
-                    <small>Values are kept in the system vault.</small>
-                  </fieldset>
+                  Every server in it is added, switched off.{" "}
+                  <button
+                    type="button"
+                    className="mcp-link"
+                    disabled={disabled}
+                    onClick={() => {
+                      setPasting(false);
+                      setError(null);
+                    }}
+                  >
+                    Fill in a form instead
+                  </button>
                 </>
               ) : (
                 <>
-                  <label>
-                    MCP server URL
-                    <input
-                      required
-                      type="url"
-                      pattern={
-                        draft.transport === "remote" ? "https://.*" : undefined
-                      }
-                      value={draft.url}
-                      placeholder={
-                        draft.transport === "remote"
-                          ? "https://example.com/mcp"
-                          : "http://127.0.0.1:8931/mcp"
-                      }
-                      disabled={disabled}
-                      onChange={(event) => patch({ url: event.target.value })}
-                    />
-                  </label>
-                  {draft.transport === "remote" && (
-                    <label>
-                      Authentication
-                      <select
-                        value={draft.authentication}
-                        disabled={disabled}
-                        onChange={(event) =>
-                          patch({ authentication: event.target.value })
-                        }
-                      >
-                        <option value="oauth">Browser sign-in (OAuth)</option>
-                        <option value="none">No authentication</option>
-                      </select>
-                    </label>
-                  )}
+                  Add one server, or{" "}
+                  <button
+                    type="button"
+                    className="mcp-link"
+                    disabled={disabled}
+                    onClick={() => {
+                      setPasting(true);
+                      setError(null);
+                    }}
+                  >
+                    paste a config
+                  </button>{" "}
+                  from Claude Desktop, Cursor or VS Code.
                 </>
               )}
-            </>
-          )}
-          {editing && (
-            <p>
-              Changing the command, server URL or authentication clears the old
-              connection's saved account and switches it off.
             </p>
-          )}
-          <div className="mcp-connection-actions">
-            <button
-              className="button primary"
-              type="submit"
-              disabled={disabled}
-            >
-              {busy === "form"
-                ? "Saving..."
-                : pasting
-                  ? "Add servers"
-                  : "Save connection"}
-            </button>
-            <button
-              className="button ghost"
-              type="button"
-              disabled={disabled}
-              onClick={() => setAdding(false)}
-            >
-              Cancel
-            </button>
           </div>
-        </form>
-      )}
-      {children(
-        (loading || error || matching.length > 0) && (
-          <section
-            className="mcp-connections mcp-custom-connections"
-            aria-labelledby={titleId}
+          <button
+            className="mcp-dialog-close"
+            type="button"
+            aria-label="Close"
+            disabled={disabled}
+            onClick={onClose}
           >
-            <header className="mcp-connections-heading">
-              <h2 id={titleId}>Custom MCP servers</h2>
-              {error && !adding && (
-                <button
-                  className="button ghost"
-                  type="button"
-                  disabled={disabled || loading}
-                  onClick={() => void run("refresh", async () => {})}
-                >
-                  Refresh
-                </button>
-              )}
-            </header>
-            {loading ? (
-              <p role="status">Loading MCP connections…</p>
-            ) : matching.length === 0 ? (
-              <p>
-                {rows.length
-                  ? "No MCP connections match your search."
-                  : "Add your first MCP to make its tools available to the Agent."}
-              </p>
+            <X size={16} aria-hidden="true" />
+          </button>
+        </header>
+
+        <div className="mcp-dialog-body">
+          <form id={formId} className="mcp-form" onSubmit={save}>
+            {pasting ? (
+              <label className="mcp-field">
+                <span className="mcp-field-label">Config</span>
+                <textarea
+                  data-paste-focus
+                  className="mcp-input mcp-code"
+                  required
+                  rows={11}
+                  maxLength={65536}
+                  spellCheck={false}
+                  placeholder={CONFIG_EXAMPLE}
+                  value={config}
+                  disabled={disabled}
+                  onChange={(event) => setConfig(event.target.value)}
+                />
+                <span className="mcp-hint">
+                  Paste the whole "mcpServers" block. Values under "env" go to
+                  the system vault, never to disk.
+                </span>
+              </label>
             ) : (
-              matching.map((row) => {
-                const oauth =
-                  row.transport === "remote" && row.authentication === "oauth";
-                const ready = !oauth || Boolean(row.account?.connected);
-                const result = tests[row.id];
-                return (
-                  <article
-                    className="mcp-connection-row mcp-custom-row"
-                    key={row.id}
+              <>
+                <div className="mcp-field">
+                  <span className="mcp-field-label" id={`${id}-type`}>
+                    Type
+                  </span>
+                  <div
+                    className="segmented mcp-segmented"
+                    role="group"
+                    aria-labelledby={`${id}-type`}
                   >
-                    <div className="mcp-connection-copy">
-                      <div className="mcp-custom-heading">
-                        <span className="mcp-preset-icon" aria-hidden="true">
-                          <TransportIcon transport={row.transport} />
-                        </span>
-                        <h3>{row.name}</h3>
-                      </div>
-                      <p className="mcp-connection-url">
-                        {row.transport === "stdio" ? (
-                          <code>{commandLine(row)}</code>
-                        ) : (
-                          row.url
+                    {TRANSPORTS.map(({ value, label, Icon }) => (
+                      <button
+                        key={value}
+                        type="button"
+                        className={draft.transport === value ? "active" : ""}
+                        aria-pressed={draft.transport === value}
+                        disabled={disabled}
+                        onClick={() => patch({ transport: value })}
+                      >
+                        <Icon size={14} strokeWidth={1.8} aria-hidden="true" />
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <span className="mcp-hint">{kind.hint}</span>
+                </div>
+
+                <label className="mcp-field">
+                  <span className="mcp-field-label">Name</span>
+                  <input
+                    data-dialog-initial-focus
+                    className="mcp-input"
+                    required
+                    value={draft.name}
+                    placeholder="Team tools"
+                    maxLength={120}
+                    disabled={disabled}
+                    onChange={(event) => patch({ name: event.target.value })}
+                  />
+                </label>
+
+                {draft.transport === "stdio" ? (
+                  <>
+                    <label className="mcp-field">
+                      <span className="mcp-field-label">Command</span>
+                      <input
+                        className="mcp-input mcp-code"
+                        required
+                        value={draft.command}
+                        placeholder="npx"
+                        spellCheck={false}
+                        disabled={disabled}
+                        onChange={(event) =>
+                          patch({ command: event.target.value })
+                        }
+                      />
+                    </label>
+                    <label className="mcp-field">
+                      <span className="mcp-field-label">
+                        Arguments
+                        <span className="mcp-field-aside">One per line</span>
+                      </span>
+                      <textarea
+                        className="mcp-input mcp-code"
+                        rows={3}
+                        value={draft.args}
+                        placeholder={"-y\n@modelcontextprotocol/server-memory"}
+                        spellCheck={false}
+                        disabled={disabled}
+                        onChange={(event) =>
+                          patch({ args: event.target.value })
+                        }
+                      />
+                    </label>
+
+                    <div
+                      className="mcp-disclosure"
+                      data-open={advanced || undefined}
+                    >
+                      <button
+                        type="button"
+                        className="mcp-disclosure-toggle"
+                        aria-expanded={advanced}
+                        aria-controls={`${id}-advanced`}
+                        onClick={() => setAdvanced(!advanced)}
+                      >
+                        <ChevronRight size={14} aria-hidden="true" />
+                        Folder and environment
+                        {advancedSummary && (
+                          <span className="mcp-disclosure-meta">
+                            {advancedSummary}
+                          </span>
                         )}
-                      </p>
-                      <p>{statusText(row)}</p>
-                      {result && (
-                        <p
-                          className={result.ok ? undefined : "mcp-test-error"}
-                          role="status"
+                      </button>
+                      {advanced && (
+                        <div
+                          className="mcp-disclosure-body"
+                          id={`${id}-advanced`}
                         >
-                          {result.text}
-                        </p>
-                      )}
-                    </div>
-                    <div className="mcp-connection-actions">
-                      {connecting === row.id ? (
-                        <button
-                          className="button"
-                          type="button"
-                          disabled={cancelling}
-                          onClick={() => void cancel(row)}
-                        >
-                          {cancelling ? "Cancelling..." : "Cancel sign-in"}
-                        </button>
-                      ) : ready ? (
-                        <>
-                          <button
-                            className="button ghost"
-                            type="button"
-                            disabled={disabled}
-                            onClick={() => test(row)}
-                          >
-                            {busy === row.id ? "Working..." : "Test"}
-                          </button>
-                          {row.account && (
-                            <button
-                              className="button"
-                              type="button"
+                          <label className="mcp-field">
+                            <span className="mcp-field-label">
+                              Working folder
+                              <span className="mcp-field-aside">Optional</span>
+                            </span>
+                            <input
+                              className="mcp-input mcp-code"
+                              value={draft.cwd}
+                              placeholder="C:\Projects\tools"
+                              spellCheck={false}
                               disabled={disabled}
-                              onClick={(event) => {
-                                if (
-                                  row.transport === "stdio" &&
-                                  !row.account?.enabled
-                                ) {
-                                  returnFocus.current = event.currentTarget;
-                                  setTrusting(row.id);
-                                } else {
-                                  setEnabled(row, !row.account?.enabled);
-                                }
-                              }}
-                            >
-                              {row.account.enabled ? "Disable" : "Enable"}
-                            </button>
-                          )}
-                        </>
-                      ) : (
-                        <button
-                          className="button primary"
-                          type="button"
-                          disabled={disabled}
-                          onClick={() => connect(row)}
-                        >
-                          Connect
-                        </button>
-                      )}
-                    </div>
-                    {trusting === row.id && (
-                      <div className="mcp-connection-confirm">
-                        <p>
-                          Let Grain run <code>{commandLine(row)}</code> on this
-                          PC? It starts only when the Agent uses its tools and
-                          stops after a few idle minutes.
-                        </p>
-                        <div className="mcp-connection-actions">
-                          <button
-                            ref={confirmButton}
-                            type="button"
-                            className="button primary"
+                              onChange={(event) =>
+                                patch({ cwd: event.target.value })
+                              }
+                            />
+                          </label>
+                          <fieldset
+                            className="mcp-field mcp-env"
                             disabled={disabled}
-                            onClick={() => setEnabled(row, true)}
                           >
-                            Allow and enable
-                          </button>
-                          <button
-                            type="button"
-                            className="button ghost"
-                            disabled={disabled}
-                            onClick={() => setTrusting(null)}
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                    <details className="mcp-preset-settings mcp-custom-settings">
-                      <summary>Manage connection</summary>
-                      <div className="mcp-connection-actions">
-                        {row.account?.connected && (
-                          <button
-                            className="button ghost"
-                            type="button"
-                            disabled={disabled}
-                            onClick={() => connect(row)}
-                          >
-                            Sign in again
-                          </button>
-                        )}
-                        {row.account?.connected && (
-                          <button
-                            className="button ghost"
-                            type="button"
-                            disabled={disabled}
-                            onClick={() =>
-                              void run(row.id, () =>
-                                commands
-                                  .mcpConnectionDisconnect(...owner(row))
-                                  .then(unwrapResult),
-                              )
-                            }
-                          >
-                            Sign out
-                          </button>
-                        )}
-                        <button
-                          className="button ghost"
-                          type="button"
-                          disabled={disabled}
-                          onClick={(event) =>
-                            openForm(row, event.currentTarget)
-                          }
-                        >
-                          Edit
-                        </button>
-                        <button
-                          className="button ghost"
-                          type="button"
-                          disabled={disabled}
-                          onClick={(event) => {
-                            returnFocus.current = event.currentTarget;
-                            setRemoving(row.id);
-                          }}
-                        >
-                          Remove
-                        </button>
-                      </div>
-                      {removing === row.id && (
-                        <div className="mcp-connection-confirm">
-                          <p>
-                            Remove {row.name}? Its tools will be disabled and
-                            its saved account or values cleared.
-                          </p>
-                          <div className="mcp-connection-actions">
+                            <legend className="mcp-field-label">
+                              Environment variables
+                              <span className="mcp-field-aside">
+                                Kept in the system vault
+                              </span>
+                            </legend>
+                            {draft.env.map((item, index) => (
+                              <div className="mcp-env-row" key={index}>
+                                <input
+                                  className="mcp-input mcp-code"
+                                  aria-label="Variable name"
+                                  value={item.key}
+                                  placeholder="API_KEY"
+                                  spellCheck={false}
+                                  readOnly={item.stored}
+                                  onChange={(event) =>
+                                    patchEnv(index, { key: event.target.value })
+                                  }
+                                />
+                                <span className="mcp-secret">
+                                  <input
+                                    className="mcp-input mcp-code"
+                                    aria-label={`Value for ${item.key || "variable"}`}
+                                    type={item.shown ? "text" : "password"}
+                                    autoComplete="new-password"
+                                    spellCheck={false}
+                                    value={item.value}
+                                    placeholder={
+                                      item.stored
+                                        ? "Saved · blank keeps it"
+                                        : "Value"
+                                    }
+                                    onChange={(event) =>
+                                      patchEnv(index, {
+                                        value: event.target.value,
+                                      })
+                                    }
+                                  />
+                                  <button
+                                    type="button"
+                                    className="mcp-secret-toggle"
+                                    aria-label={
+                                      item.shown ? "Hide value" : "Show value"
+                                    }
+                                    aria-pressed={item.shown}
+                                    onClick={() =>
+                                      patchEnv(index, { shown: !item.shown })
+                                    }
+                                  >
+                                    {item.shown ? (
+                                      <EyeOff size={14} aria-hidden="true" />
+                                    ) : (
+                                      <Eye size={14} aria-hidden="true" />
+                                    )}
+                                  </button>
+                                </span>
+                                <button
+                                  type="button"
+                                  className="button ghost mcp-icon-button"
+                                  aria-label={`Remove ${item.key || "variable"}`}
+                                  onClick={() =>
+                                    patch({
+                                      env: draft.env.filter(
+                                        (_, at) => at !== index,
+                                      ),
+                                    })
+                                  }
+                                >
+                                  <X size={14} aria-hidden="true" />
+                                </button>
+                              </div>
+                            ))}
                             <button
-                              ref={confirmButton}
                               type="button"
-                              className="button danger"
-                              disabled={disabled}
+                              className="mcp-link mcp-add-variable"
                               onClick={() =>
-                                void run(row.id, async () => {
-                                  unwrapResult(
-                                    await commands.mcpConnectionRemove(
-                                      ...owner(row),
-                                    ),
-                                  );
-                                  if (live.current) setRemoving(null);
+                                patch({
+                                  env: [
+                                    ...draft.env,
+                                    {
+                                      key: "",
+                                      value: "",
+                                      stored: false,
+                                      shown: true,
+                                    },
+                                  ],
                                 })
                               }
                             >
-                              Remove connection
+                              <Plus size={13} aria-hidden="true" />
+                              Add variable
                             </button>
-                            <button
-                              type="button"
-                              className="button ghost"
-                              disabled={disabled}
-                              onClick={() => setRemoving(null)}
-                            >
-                              Keep connection
-                            </button>
-                          </div>
+                          </fieldset>
                         </div>
                       )}
-                      {oauth && (
-                        <details className="mcp-client-settings">
-                          <summary>
-                            OAuth app credentials{" "}
-                            {row.account?.client_id_configured
-                              ? "(configured)"
-                              : "(optional)"}
-                          </summary>
-                          <p>
-                            Only needed if this server requires your own OAuth
-                            app. Secrets go to the system vault.
-                          </p>
-                          <p className="mcp-connection-url">
-                            Register redirect URI:{" "}
-                            <code>
-                              http://127.0.0.1:31938/mcp/oauth/callback
-                            </code>
-                          </p>
-                          <form
-                            className="mcp-connection-form"
-                            onSubmit={(event) => saveClient(event, row)}
-                          >
-                            <label>
-                              Client ID
-                              <input
-                                name="clientId"
-                                required
-                                autoComplete="off"
-                                disabled={disabled}
-                              />
-                            </label>
-                            <label>
-                              Client secret (if required)
-                              <input
-                                name="clientSecret"
-                                type="password"
-                                autoComplete="new-password"
-                                disabled={disabled}
-                              />
-                            </label>
-                            <div className="mcp-connection-actions">
-                              <button
-                                className="button"
-                                type="submit"
-                                disabled={disabled}
-                              >
-                                Save app credentials
-                              </button>
-                              {row.account?.client_id_configured && (
-                                <button
-                                  className="button ghost"
-                                  type="button"
-                                  disabled={disabled}
-                                  onClick={() =>
-                                    void run(row.id, () =>
-                                      commands
-                                        .mcpConnectionClearClientCredentials(
-                                          ...owner(row),
-                                        )
-                                        .then(unwrapResult),
-                                    )
-                                  }
-                                >
-                                  Reset app credentials
-                                </button>
-                              )}
-                            </div>
-                          </form>
-                        </details>
-                      )}
-                    </details>
-                  </article>
-                );
-              })
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <label className="mcp-field">
+                      <span className="mcp-field-label">Server URL</span>
+                      <input
+                        className="mcp-input mcp-code"
+                        required
+                        type="url"
+                        pattern={
+                          draft.transport === "remote"
+                            ? "https://.*"
+                            : undefined
+                        }
+                        value={draft.url}
+                        placeholder={
+                          draft.transport === "remote"
+                            ? "https://example.com/mcp"
+                            : "http://127.0.0.1:8931/mcp"
+                        }
+                        spellCheck={false}
+                        disabled={disabled}
+                        onChange={(event) => patch({ url: event.target.value })}
+                      />
+                    </label>
+                    {draft.transport === "remote" && (
+                      <div className="mcp-field">
+                        <span className="mcp-field-label" id={`${id}-auth`}>
+                          Account
+                        </span>
+                        <div
+                          className="segmented mcp-segmented"
+                          role="group"
+                          aria-labelledby={`${id}-auth`}
+                        >
+                          {[
+                            ["oauth", "Sign in with browser"],
+                            ["none", "No account needed"],
+                          ].map(([value, label]) => (
+                            <button
+                              key={value}
+                              type="button"
+                              className={
+                                draft.authentication === value ? "active" : ""
+                              }
+                              aria-pressed={draft.authentication === value}
+                              disabled={disabled}
+                              onClick={() => patch({ authentication: value })}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </>
             )}
-          </section>
-        ),
-      )}
-    </>
+          </form>
+
+          {oauth && row && (
+            <div className="mcp-dialog-section">
+              <div className="mcp-account">
+                <div>
+                  <h3>
+                    {row.account?.connected ? "Signed in" : "Not signed in"}
+                  </h3>
+                  <p>
+                    {row.account?.connected
+                      ? "Grain uses this account when the Agent calls the server."
+                      : "Sign in so the Agent can use this server."}
+                  </p>
+                </div>
+                <div className="mcp-account-actions">
+                  {row.account?.connected && (
+                    <button
+                      type="button"
+                      className="button ghost mcp-pill"
+                      disabled={disabled}
+                      onClick={() =>
+                        void run(
+                          row.id,
+                          () =>
+                            commands
+                              .mcpConnectionDisconnect(...owner(row))
+                              .then(unwrapResult),
+                          setError,
+                        )
+                      }
+                    >
+                      Sign out
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="button mcp-pill"
+                    disabled={disabled}
+                    onClick={() => onSignIn(row)}
+                  >
+                    {row.account?.connected ? "Sign in again" : "Sign in"}
+                  </button>
+                </div>
+              </div>
+              <details className="mcp-disclosure mcp-oauth-app">
+                <summary className="mcp-disclosure-toggle">
+                  <ChevronRight size={14} aria-hidden="true" />
+                  Use your own OAuth app
+                  <span className="mcp-disclosure-meta">
+                    {row.account?.client_id_configured ? "Set up" : "Optional"}
+                  </span>
+                </summary>
+                <form className="mcp-disclosure-body" onSubmit={saveClient}>
+                  <p className="mcp-hint">
+                    Only if the server asks for your own app. Register this
+                    redirect address with it:
+                  </p>
+                  <div className="mcp-chip">
+                    <code>{REDIRECT_URI}</code>
+                    <button
+                      type="button"
+                      className="mcp-secret-toggle"
+                      aria-label={copied ? "Copied" : "Copy redirect address"}
+                      onClick={copyRedirect}
+                    >
+                      {copied ? (
+                        <Check size={14} aria-hidden="true" />
+                      ) : (
+                        <Copy size={14} aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                  <div className="mcp-pair">
+                    <label className="mcp-field">
+                      <span className="mcp-field-label">Client ID</span>
+                      <input
+                        className="mcp-input mcp-code"
+                        name="clientId"
+                        required
+                        autoComplete="off"
+                        spellCheck={false}
+                        disabled={disabled}
+                      />
+                    </label>
+                    <label className="mcp-field">
+                      <span className="mcp-field-label">
+                        Client secret
+                        <span className="mcp-field-aside">If required</span>
+                      </span>
+                      <input
+                        className="mcp-input mcp-code"
+                        name="clientSecret"
+                        type="password"
+                        autoComplete="new-password"
+                        disabled={disabled}
+                      />
+                    </label>
+                  </div>
+                  <div className="mcp-inline-actions">
+                    {row.account?.client_id_configured && (
+                      <button
+                        type="button"
+                        className="button ghost mcp-pill"
+                        disabled={disabled}
+                        onClick={() =>
+                          void run(
+                            row.id,
+                            () =>
+                              commands
+                                .mcpConnectionClearClientCredentials(
+                                  ...owner(row),
+                                )
+                                .then(unwrapResult),
+                            setError,
+                          )
+                        }
+                      >
+                        Reset
+                      </button>
+                    )}
+                    <button
+                      type="submit"
+                      className="button mcp-pill"
+                      disabled={disabled}
+                    >
+                      Save app
+                    </button>
+                  </div>
+                </form>
+              </details>
+            </div>
+          )}
+        </div>
+
+        {(error || resets) && (
+          <div className="mcp-dialog-notice">
+            {error ? (
+              <p className="mcp-alert" role="alert">
+                {error}
+              </p>
+            ) : (
+              <p className="mcp-hint">
+                Saving this change signs the server out and switches it off
+                until you turn it back on.
+              </p>
+            )}
+          </div>
+        )}
+
+        <footer className="mcp-dialog-foot">
+          {row && (
+            <button
+              type="button"
+              className="button ghost mcp-pill mcp-remove"
+              data-armed={armed || undefined}
+              disabled={disabled}
+              onBlur={() => setArmed(false)}
+              onClick={remove}
+            >
+              {armed ? "Click again to remove" : "Remove server"}
+            </button>
+          )}
+          <span className="mcp-dialog-spacer" />
+          <button
+            type="button"
+            className="button ghost mcp-pill"
+            disabled={disabled}
+            onClick={onClose}
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            form={formId}
+            className="button primary mcp-pill"
+            disabled={disabled}
+          >
+            {busy === "form" ? (
+              <>
+                <Loader2 size={14} className="mcp-spin" aria-hidden="true" />
+                Saving
+              </>
+            ) : pasting ? (
+              "Add servers"
+            ) : row ? (
+              "Save changes"
+            ) : (
+              "Add server"
+            )}
+          </button>
+        </footer>
+      </section>
+    </div>
   );
 }
