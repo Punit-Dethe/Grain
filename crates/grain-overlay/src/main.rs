@@ -943,7 +943,9 @@ fn handle_host_message(
                     st.last_placement = Some(p);
                     apply_placement(ui, p);
                 }
-                sync_ui(ui, &mut st);
+                if st.window_visible {
+                    sync_ui(ui, &mut st);
+                }
             }
             if became_streaming {
                 schedule_slow_load_check(ui_weak, state_rc);

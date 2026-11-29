@@ -83,7 +83,10 @@ mod windows_watch {
         if text.trim().is_empty() || text.len() > 2048 || crate::agent::foreground_is_terminal() {
             return None;
         }
-        let (field_id, before) = dictionary_field()?;
+        let Some((field_id, before)) = dictionary_field() else {
+            log::debug!("[GRAIN] dictionary watch skipped: focused control does not expose readable UIA text");
+            return None;
+        };
         let mut inserted = text.replace("\r\n", "\n");
         if append_space {
             inserted.push(' ');

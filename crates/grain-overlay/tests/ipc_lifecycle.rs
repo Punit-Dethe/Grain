@@ -82,24 +82,32 @@ fn worker_handles_full_dictation_and_offer_lifecycle_and_exits_cleanly() {
         },
     });
 
-    // 4. Dictionary suggestion & Clipboard offer
+    // 4. Hide after dictation, then exercise exact host sequence for Add to Dictionary
+    // (Update while hidden followed by Show with 400x176 placement) and Clipboard offer.
+    send(&HostMessage::Hide);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let dict_state = OverlayStatePayload {
+        visible: true,
+        state: "dictionary".into(),
+        dictionary: Some(DictionaryOfferPayload {
+            id: 10,
+            original: "Puneet".into(),
+            corrected: "Punit".into(),
+            remaining_ms: Some(10_000),
+        }),
+        ..Default::default()
+    };
+    send(&HostMessage::Update {
+        state: dict_state.clone(),
+        placement: None,
+    });
     send(&HostMessage::Show {
         placement: Some(WindowPlacement {
             width: 400,
             height: 176,
             ..placement
         }),
-        state: OverlayStatePayload {
-            visible: true,
-            state: "dictionary".into(),
-            dictionary: Some(DictionaryOfferPayload {
-                id: 10,
-                original: "Puneet".into(),
-                corrected: "Punit".into(),
-                remaining_ms: Some(10_000),
-            }),
-            ..Default::default()
-        },
+        state: dict_state,
     });
     send(&HostMessage::Show {
         placement: Some(WindowPlacement {

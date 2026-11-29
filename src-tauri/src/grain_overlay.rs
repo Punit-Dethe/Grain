@@ -672,8 +672,15 @@ pub(crate) fn show_dictionary_suggestion(
             || !crate::grain_dictionary::is_current(id)
             || dictionary_contains(&settings.custom_words, &corrected)
         {
+            log::debug!(
+                "[GRAIN] skipping dictionary suggestion ({original} -> {corrected}): visible={} learn={} current={}",
+                value.visible,
+                settings.learn_from_edits,
+                crate::grain_dictionary::is_current(id),
+            );
             return;
         }
+        log::info!("[GRAIN] showing dictionary suggestion #{id}: '{original}' -> '{corrected}'");
         let deadline = tokio::time::Instant::now() + DICTIONARY_NOTICE_DURATION;
         let expires_at_ms = (std::time::SystemTime::now() + DICTIONARY_NOTICE_DURATION)
             .duration_since(std::time::UNIX_EPOCH)
