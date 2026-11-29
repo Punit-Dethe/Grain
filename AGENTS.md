@@ -33,12 +33,6 @@ React/TypeScript. Prioritize correctness, memory and CPU use, then maintainabili
 
 - Use the [build guide](docs/BUILD.md) for platform setup and run relevant
   type checks, lint, tests, builds, parity checks, and Rust checks.
-- Keep UI 2.0 overhaul work on `ui/grain-2.0` until the user requests the merge.
-- Verify visual changes in the real Tauri app. Use
-  [the maintained Agent harness](tests/agent-harness/README.md) for automated
-  acceptance with isolated profiles, scoped credentials, owned-process cleanup,
-  and recorded evidence. Browser replicas and mock Tauri shims are out of scope.
-  Give the user the real run commands for visual approval at the end of each UI phase.
 
 ## Handoff
 
