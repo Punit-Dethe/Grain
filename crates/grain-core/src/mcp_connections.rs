@@ -1,6 +1,6 @@
 //! Bounded custom MCP metadata persistence. No transport, credential, consent,
 //! worker or enabled state is created here. Host acquisition must still approve
-//! network/account access before connecting. One short-lived OS lock per save.
+//! network/account/command access before connecting. One short-lived OS lock per save.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
@@ -8,23 +8,26 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use grain_sdk::mcp::{RemoteMcpConnection, MCP_CONNECTION_MAX_BYTES};
+use grain_sdk::mcp::{McpAuthentication, McpConnection, McpHeaders, MCP_CONNECTION_MAX_BYTES};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::mcp::{
-    account_binding_changed, canonical_endpoint, display_text, validate_headers,
-    validate_oauth_client, ConnectionIdentity, ConnectionSource, ContractError,
+    account_binding_changed, canonical_endpoint, canonical_loopback_endpoint, display_text,
+    validate_env_map, validate_headers, validate_oauth_client, validate_stdio, ConnectionIdentity,
+    ConnectionSource, ContractError,
 };
 
 const FILE_NAME: &str = "mcp-custom-connections.json";
 const LOCK_NAME: &str = ".mcp-custom-connections.lock";
+const DISK_SCHEMA: u8 = 2;
 pub const MAX_CONNECTIONS: usize = 32;
 pub const MAX_REGISTRY_BYTES: usize = 256 * 1024;
+pub const MAX_IMPORT_BUNDLE_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ConnectionDefinition(RemoteMcpConnection);
+pub struct ConnectionDefinition(McpConnection);
 
 impl ConnectionDefinition {
     pub fn parse(bytes: &[u8]) -> Result<Self, RegistryError> {
@@ -36,14 +39,44 @@ impl ConnectionDefinition {
         Self::validate(input)
     }
 
-    pub fn validate(mut input: RemoteMcpConnection) -> Result<Self, RegistryError> {
-        if !display_text(&input.name, 120) {
-            return Err(RegistryError::InvalidInput(ContractError::InvalidMetadata));
+    pub fn validate(mut input: McpConnection) -> Result<Self, RegistryError> {
+        match &mut input {
+            McpConnection::Remote {
+                name,
+                url,
+                authentication,
+                headers,
+                oauth_client,
+            } => {
+                if !display_text(name, 120) {
+                    return Err(RegistryError::InvalidInput(ContractError::InvalidMetadata));
+                }
+                *url = canonical_endpoint(url).map_err(RegistryError::InvalidInput)?;
+                validate_headers(headers).map_err(RegistryError::InvalidInput)?;
+                validate_oauth_client(*authentication, oauth_client.as_ref())
+                    .map_err(RegistryError::InvalidInput)?;
+            }
+            McpConnection::LocalHttp { name, url, headers } => {
+                if !display_text(name, 120) {
+                    return Err(RegistryError::InvalidInput(ContractError::InvalidMetadata));
+                }
+                *url = canonical_loopback_endpoint(url).map_err(RegistryError::InvalidInput)?;
+                validate_headers(headers).map_err(RegistryError::InvalidInput)?;
+            }
+            McpConnection::Stdio {
+                name,
+                command,
+                args,
+                cwd,
+                env_keys,
+            } => {
+                if !display_text(name, 120) {
+                    return Err(RegistryError::InvalidInput(ContractError::InvalidMetadata));
+                }
+                validate_stdio(command, args, cwd.as_deref(), env_keys)
+                    .map_err(RegistryError::InvalidInput)?;
+            }
         }
-        input.url = canonical_endpoint(&input.url).map_err(RegistryError::InvalidInput)?;
-        validate_headers(&input.headers).map_err(RegistryError::InvalidInput)?;
-        validate_oauth_client(input.authentication, input.oauth_client.as_ref())
-            .map_err(RegistryError::InvalidInput)?;
         if serde_json::to_vec(&input)
             .map_err(|_| RegistryError::InvalidState)?
             .len()
@@ -54,9 +87,149 @@ impl ConnectionDefinition {
         Ok(Self(input))
     }
 
-    pub fn definition(&self) -> &RemoteMcpConnection {
+    pub fn definition(&self) -> &McpConnection {
         &self.0
     }
+}
+
+/// One validated connection from a pasted client config, plus the stdio env
+/// values that belong in the OS credential vault (never in the registry file).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportedConnection {
+    pub definition: ConnectionDefinition,
+    pub env: BTreeMap<String, String>,
+}
+
+/// Parses the standard client config block: `{"mcpServers": {...}}` (Claude
+/// Desktop, Cursor) or `{"servers": {...}}` (VS Code). Grain's own
+/// single-connection format goes through [`ConnectionDefinition::parse`].
+/// Client-specific extras (`disabled`, `autoApprove`, ...) are ignored; anything
+/// Grain would act on is fully validated.
+pub fn parse_import_bundle(bytes: &[u8]) -> Result<Vec<ImportedConnection>, RegistryError> {
+    let invalid = RegistryError::InvalidInput(ContractError::InvalidJson);
+    if bytes.len() > MAX_IMPORT_BUNDLE_BYTES {
+        return Err(RegistryError::Limit);
+    }
+    let root: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| invalid)?;
+    let servers = match root.as_object() {
+        Some(obj) if obj.len() == 1 => obj
+            .get("mcpServers")
+            .or_else(|| obj.get("servers"))
+            .and_then(serde_json::Value::as_object)
+            .ok_or(invalid)?,
+        _ => return Err(invalid),
+    };
+    if servers.is_empty() {
+        return Err(invalid);
+    }
+    if servers.len() > MAX_CONNECTIONS {
+        return Err(RegistryError::Limit);
+    }
+    servers
+        .iter()
+        .map(|(name, entry)| parse_server_entry(name.trim(), entry))
+        .collect()
+}
+
+fn parse_server_entry(
+    name: &str,
+    entry: &serde_json::Value,
+) -> Result<ImportedConnection, RegistryError> {
+    use serde_json::Value;
+    let invalid = |error| RegistryError::InvalidInput(error);
+    let map = entry
+        .as_object()
+        .ok_or(invalid(ContractError::InvalidJson))?;
+    let text = |key: &str, error| match map.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.trim().to_owned())),
+        Some(_) => Err(invalid(error)),
+    };
+    let strings = |key: &str, error| -> Result<BTreeMap<String, String>, RegistryError> {
+        match map.get(key) {
+            None | Some(Value::Null) => Ok(BTreeMap::new()),
+            Some(Value::Object(items)) => items
+                .iter()
+                .map(|(k, v)| match v {
+                    Value::String(v) => Ok((k.clone(), v.clone())),
+                    _ => Err(invalid(error)),
+                })
+                .collect(),
+            Some(_) => Err(invalid(error)),
+        }
+    };
+    let command = text("command", ContractError::InvalidStdio)?;
+    let url = match text("url", ContractError::InvalidEndpoint)? {
+        Some(url) => Some(url),
+        None => text("serverUrl", ContractError::InvalidEndpoint)?,
+    };
+    let definition = match (command, url) {
+        (Some(command), None) => {
+            let args = match map.get("args") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::Array(items)) => items
+                    .iter()
+                    .map(|v| v.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or(invalid(ContractError::InvalidStdio))?,
+                Some(_) => return Err(invalid(ContractError::InvalidStdio)),
+            };
+            let env = strings("env", ContractError::InvalidStdio)?;
+            validate_env_map(&env).map_err(RegistryError::InvalidInput)?;
+            let definition = ConnectionDefinition::validate(McpConnection::Stdio {
+                name: name.to_owned(),
+                command,
+                args,
+                cwd: text("cwd", ContractError::InvalidStdio)?.filter(|cwd| !cwd.is_empty()),
+                env_keys: env.keys().cloned().collect(),
+            })?;
+            return Ok(ImportedConnection { definition, env });
+        }
+        (None, Some(url)) => {
+            // Headers are public options only; secret-looking names are refused
+            // by `validate_headers`, so no credential lands in the registry.
+            let raw = strings("headers", ContractError::InvalidHeaders)?;
+            let headers = raw
+                .iter()
+                .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned()))
+                .collect::<McpHeaders>();
+            if headers.len() != raw.len() {
+                // `X-Opt` and `x-opt` would silently collapse into one header.
+                return Err(invalid(ContractError::InvalidHeaders));
+            }
+            if canonical_loopback_endpoint(&url).is_ok() {
+                McpConnection::LocalHttp {
+                    name: name.to_owned(),
+                    url,
+                    headers,
+                }
+            } else {
+                fn parse<T: serde::de::DeserializeOwned>(
+                    map: &serde_json::Map<String, Value>,
+                    key: &str,
+                ) -> Result<Option<T>, RegistryError> {
+                    map.get(key)
+                        .filter(|value| !value.is_null())
+                        .map(|value| serde_json::from_value(value.clone()))
+                        .transpose()
+                        .map_err(|_| RegistryError::InvalidInput(ContractError::InvalidJson))
+                }
+                McpConnection::Remote {
+                    name: name.to_owned(),
+                    url,
+                    authentication: parse(map, "authentication")?
+                        .unwrap_or(McpAuthentication::OAuth {}),
+                    headers,
+                    oauth_client: parse(map, "oauthClient")?,
+                }
+            }
+        }
+        _ => return Err(invalid(ContractError::InvalidJson)),
+    };
+    Ok(ImportedConnection {
+        definition: ConnectionDefinition::validate(definition)?,
+        env: BTreeMap::new(),
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,7 +271,7 @@ impl std::error::Error for RegistryError {}
 pub struct ConnectionRecord {
     identity: ConnectionIdentity,
     revision: u64,
-    definition: RemoteMcpConnection,
+    definition: McpConnection,
 }
 
 impl ConnectionRecord {
@@ -108,7 +281,7 @@ impl ConnectionRecord {
     pub fn revision(&self) -> u64 {
         self.revision
     }
-    pub fn definition(&self) -> &RemoteMcpConnection {
+    pub fn definition(&self) -> &McpConnection {
         &self.definition
     }
 }
@@ -132,7 +305,7 @@ struct DiskRecord {
     connection_id: String,
     account_id: String,
     revision: u64,
-    definition: RemoteMcpConnection,
+    definition: McpConnection,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -159,9 +332,8 @@ impl ConnectionRegistry {
         let bytes = read_bounded(&path)?;
         let mut records = BTreeMap::new();
         if let Some(bytes) = &bytes {
-            let disk: DiskFile =
-                serde_json::from_slice(bytes).map_err(|_| RegistryError::InvalidState)?;
-            if disk.schema != 1 || disk.connections.len() > MAX_CONNECTIONS {
+            let disk = parse_disk(bytes)?;
+            if disk.schema != DISK_SCHEMA || disk.connections.len() > MAX_CONNECTIONS {
                 return Err(RegistryError::InvalidState);
             }
             let mut accounts = HashSet::new();
@@ -269,7 +441,7 @@ impl ConnectionRegistry {
     }
 
     /// Returns an account-retired record for explicit host vault cleanup when
-    /// destination/authentication changes. Label edits preserve the binding;
+    /// destination/authentication/command changes. Label edits preserve the binding;
     /// identical saves preserve the complete record.
     pub fn replace(
         &self,
@@ -346,7 +518,7 @@ impl ConnectionRegistry {
         let mut candidate = state.records.clone();
         let result = edit(&mut candidate)?;
         let disk = DiskFile {
-            schema: 1,
+            schema: DISK_SCHEMA,
             connections: candidate
                 .values()
                 .map(|row| DiskRecord {
@@ -384,6 +556,35 @@ impl ConnectionRegistry {
         state.records = candidate;
         Ok(result)
     }
+}
+
+/// Schema 2 is read strictly. Schema 1 held remote connections only, without a
+/// `transport` tag: tag them in memory and let the next save write schema 2.
+/// Every definition is still fully revalidated by the caller.
+fn parse_disk(bytes: &[u8]) -> Result<DiskFile, RegistryError> {
+    let mut value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|_| RegistryError::InvalidState)?;
+    if value.get("schema").and_then(serde_json::Value::as_u64) != Some(1) {
+        return serde_json::from_slice(bytes).map_err(|_| RegistryError::InvalidState);
+    }
+    let rows = value
+        .get_mut("connections")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or(RegistryError::InvalidState)?;
+    for row in rows {
+        let definition = row
+            .get_mut("definition")
+            .and_then(serde_json::Value::as_object_mut)
+            .ok_or(RegistryError::InvalidState)?;
+        if definition
+            .insert("transport".into(), "remote".into())
+            .is_some()
+        {
+            return Err(RegistryError::InvalidState);
+        }
+    }
+    value["schema"] = DISK_SCHEMA.into();
+    serde_json::from_value(value).map_err(|_| RegistryError::InvalidState)
 }
 
 fn new_id() -> String {
@@ -439,7 +640,7 @@ mod tests {
     use serde_json::{json, Value};
 
     fn wire() -> Value {
-        json!({"name":"Test calendar","url":"https://mcp.example.com/mcp",
+        json!({"transport":"remote","name":"Test calendar","url":"https://mcp.example.com/mcp",
             "authentication":{"type":"oauth"}})
     }
     fn definition(value: &Value) -> ConnectionDefinition {
@@ -452,10 +653,13 @@ mod tests {
     #[test]
     fn direct_json_is_strict_nonsecret_and_not_an_extension_package() {
         let admitted = definition(&wire());
-        assert_eq!(
-            admitted.definition().authentication,
-            McpAuthentication::OAuth {}
-        );
+        assert!(matches!(
+            admitted.definition(),
+            McpConnection::Remote {
+                authentication: McpAuthentication::OAuth {},
+                ..
+            }
+        ));
         for field in [
             "connectionId",
             "accountId",
@@ -479,7 +683,11 @@ mod tests {
         let mut value = wire();
         value["authentication"]["token"] = json!("secret");
         assert!(ConnectionDefinition::parse(&serde_json::to_vec(&value).unwrap()).is_err());
-        assert!(ConnectionDefinition::parse(br#"{"name":"a","name":"b","url":"https://mcp.example.com","authentication":{"type":"none"}}"#).is_err());
+        assert!(ConnectionDefinition::parse(br#"{"transport":"remote","name":"a","name":"b","url":"https://mcp.example.com","authentication":{"type":"none"}}"#).is_err());
+        assert!(ConnectionDefinition::parse(
+            br#"{"transport":"stdio","name":"a","name":"b","command":"browse"}"#
+        )
+        .is_err());
         assert!(ConnectionDefinition::parse(&vec![b' '; MCP_CONNECTION_MAX_BYTES + 1]).is_err());
     }
 
@@ -512,9 +720,170 @@ mod tests {
         let mut value = wire();
         value["url"] = json!("https://MCP.EXAMPLE.COM:443/");
         value["authentication"] = json!({"type":"none"});
+        let McpConnection::Remote { url, .. } = definition(&value).definition().clone() else {
+            panic!("expected remote");
+        };
+        assert_eq!(url, "https://mcp.example.com");
+    }
+
+    #[test]
+    fn import_bundle_parses_client_configs_and_keeps_env_values_off_disk() {
+        let bundle = json!({
+            "mcpServers": {
+                "browse": { "command": "browse", "args": ["mcp"], "disabled": false },
+                "brave": {
+                    "command": "npx",
+                    "args": ["-y", "@modelcontextprotocol/server-brave-search"],
+                    "env": { "BRAVE_API_KEY": "BSA-secret-123" }
+                },
+                "local-pw": {
+                    "url": "http://127.0.0.1:8931/mcp",
+                    "headers": { "X-Custom-Opt": "yes" }
+                },
+                "remote-docs": { "serverUrl": "https://mcp.example.com/mcp" }
+            }
+        });
+        let imported = parse_import_bundle(&serde_json::to_vec(&bundle).unwrap()).unwrap();
+        assert_eq!(imported.len(), 4);
+        let by_name = |name: &str| {
+            imported
+                .iter()
+                .find(|i| i.definition.definition().name() == name)
+                .unwrap()
+        };
+
+        let brave = by_name("brave");
+        assert_eq!(brave.env["BRAVE_API_KEY"], "BSA-secret-123");
+        let serialized = serde_json::to_string(brave.definition.definition()).unwrap();
+        assert!(!serialized.contains("BSA-secret-123"));
+        assert!(serialized.contains("BRAVE_API_KEY"));
+
+        let McpConnection::LocalHttp { headers, .. } = by_name("local-pw").definition.definition()
+        else {
+            panic!("expected local-http");
+        };
+        assert_eq!(headers["x-custom-opt"], "yes");
+        assert!(matches!(
+            by_name("remote-docs").definition.definition(),
+            McpConnection::Remote {
+                authentication: McpAuthentication::OAuth {},
+                ..
+            }
+        ));
+
+        let vs_code = json!({"servers": {"fs": {"type": "stdio", "command": "fs-mcp"}}});
         assert_eq!(
-            definition(&value).definition().url,
-            "https://mcp.example.com"
+            parse_import_bundle(&serde_json::to_vec(&vs_code).unwrap())
+                .unwrap()
+                .len(),
+            1
+        );
+
+        for bad in [
+            // Credentials never travel through headers, local or remote.
+            json!({"mcpServers": {"a": {"url": "http://127.0.0.1:1/mcp",
+                "headers": {"Authorization": "Bearer t"}}}}),
+            json!({"mcpServers": {"a": {"url": "https://mcp.example.com/mcp",
+                "headers": {"Authorization": "Bearer leaked"}}}}),
+            json!({"mcpServers": {"a": {"url": "https://mcp.example.com/mcp",
+                "headers": {"X-Opt": "1", "x-opt": "2"}}}}),
+            json!({"mcpServers": {"a": {"command": "x", "url": "https://mcp.example.com"}}}),
+            json!({"mcpServers": {"a": {"command": "x", "env": {"BAD-KEY": "v"}}}}),
+            json!({"mcpServers": {}}),
+            json!({"mcpServers": {"a": {"command": "x"}}, "extra": 1}),
+            json!({"name": "x", "command": "x"}),
+        ] {
+            assert!(
+                parse_import_bundle(&serde_json::to_vec(&bad).unwrap()).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn schema_one_remote_registry_migrates_and_schema_two_stdio_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let v1 = json!({"schema": 1, "connections": [{
+            "connectionId": "0f8b2d4c6a1e4b7f9c3d5e7a9b1c3d5e", "accountId": "1a2b3c4d5e6f4a1b8c2d3e4f5a6b7c8d", "revision": 3,
+            "definition": {"name": "Calendar", "url": "https://mcp.example.com/mcp",
+                "authentication": {"type": "oauth"}}}]});
+        fs::write(&path, serde_json::to_vec(&v1).unwrap()).unwrap();
+        let registry = ConnectionRegistry::load(dir.path()).unwrap();
+        let rows = registry.list().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].revision(), 3);
+        assert_eq!(rows[0].definition().transport_kind(), "remote");
+
+        // A schema-1 row that already claims a transport is not schema 1.
+        let mut tagged = v1.clone();
+        tagged["connections"][0]["definition"]["transport"] = json!("stdio");
+        fs::write(&path, serde_json::to_vec(&tagged).unwrap()).unwrap();
+        assert_eq!(
+            ConnectionRegistry::load(dir.path()).err(),
+            Some(RegistryError::InvalidState)
+        );
+
+        // The shape already on disk from the first local MCP build.
+        let v2 = json!({"schema": 2, "connections": [{
+            "connectionId": "0f8b2d4c6a1e4b7f9c3d5e7a9b1c3d5e", "accountId": "1a2b3c4d5e6f4a1b8c2d3e4f5a6b7c8d", "revision": 1,
+            "definition": {"transport": "stdio", "name": "teams", "command": "npx",
+                "args": ["-y", "pkg", "--flag", "v", "--x", "y"]}}]});
+        fs::write(&path, serde_json::to_vec(&v2).unwrap()).unwrap();
+        let registry = ConnectionRegistry::load(dir.path()).unwrap();
+        assert_eq!(registry.list().unwrap()[0].definition().name(), "teams");
+    }
+
+    #[test]
+    fn stdio_and_local_http_persist_and_rotate_accounts_on_binding_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = ConnectionRegistry::load(dir.path()).unwrap();
+        let stdio = definition(&json!({
+            "transport": "stdio",
+            "name": "Browse",
+            "command": "browse",
+            "args": ["mcp"]
+        }));
+        let record = registry.insert(stdio).unwrap();
+        let lease = registry.lease(record.identity.connection_id()).unwrap();
+
+        // Rename preserves account binding.
+        let renamed = definition(&json!({
+            "transport": "stdio",
+            "name": "Browser Tool",
+            "command": "browse",
+            "args": ["mcp"]
+        }));
+        assert_eq!(registry.replace(&lease, renamed).unwrap(), None);
+        let lease = registry.lease(record.identity.connection_id()).unwrap();
+        assert_eq!(lease.record.identity, record.identity);
+
+        // Changing args rotates account binding.
+        let changed = definition(&json!({
+            "transport": "stdio",
+            "name": "Browser Tool",
+            "command": "browse",
+            "args": ["mcp", "--headless"]
+        }));
+        let retired = registry.replace(&lease, changed).unwrap().unwrap();
+        let next = registry.lease(record.identity.connection_id()).unwrap();
+        assert_ne!(
+            retired.identity.account_id(),
+            next.record.identity.account_id()
+        );
+
+        // Switching transport rotates account binding.
+        let local_http = definition(&json!({
+            "transport": "local-http",
+            "name": "Browser Tool",
+            "url": "http://127.0.0.1:8931/mcp"
+        }));
+        let retired2 = registry.replace(&next, local_http).unwrap().unwrap();
+        let reloaded = ConnectionRegistry::load(dir.path()).unwrap();
+        assert_eq!(reloaded.list().unwrap().len(), 1);
+        assert_ne!(
+            retired2.identity.account_id(),
+            reloaded.list().unwrap()[0].identity.account_id()
         );
     }
 
@@ -621,7 +990,7 @@ mod tests {
         let current = registry.lease(record.identity.connection_id()).unwrap();
         assert_eq!(current.record.identity, record.identity);
         assert_eq!(current.record.revision, record.revision + 1);
-        assert_eq!(current.record.definition.name, "Renamed calendar");
+        assert_eq!(current.record.definition.name(), "Renamed calendar");
         assert!(!registry.is_current(&lease));
         assert!(registry.is_current(&current));
     }
@@ -642,7 +1011,10 @@ mod tests {
         assert!(!registry.is_current(&lease));
         assert_eq!(next.record.identity, record.identity);
         assert_eq!(next.record.revision, record.revision + 1);
-        assert_eq!(next.record.definition.headers["x-mcp-toolsets"], "all");
+        let McpConnection::Remote { headers, .. } = next.record.definition() else {
+            panic!("expected remote");
+        };
+        assert_eq!(headers["x-mcp-toolsets"], "all");
         assert_eq!(
             ConnectionRegistry::load(dir.path())
                 .unwrap()
@@ -711,8 +1083,9 @@ mod tests {
         registry.insert(definition(&wire())).unwrap();
         let original: Value = serde_json::from_slice(&bytes(dir.path())).unwrap();
         let mut variants = vec![
-            json!({"schema":2,"connections":[]}),
-            json!({"schema":1,"connections":[],"secret":"s"}),
+            json!({"schema":3,"connections":[]}),
+            json!({"schema":0,"connections":[]}),
+            json!({"schema":2,"connections":[],"secret":"s"}),
         ];
         let mut value = original.clone();
         let row = value["connections"][0].clone();
