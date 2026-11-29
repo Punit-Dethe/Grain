@@ -6,7 +6,7 @@ but behavior was deliberately deferred. This ledger distinguishes remaining
 implementation holds from ports now implemented but awaiting native-device
 acceptance. A zero-behind count and a passing divergence ratchet do not close
 either kind. Do not partially copy Handy code across Grain capture, Flow, pill
-or window contracts; current completion evidence is in SYNC-2026-11-02.md.
+or window contracts; current completion evidence is in the retired `Upstream/SYNC-2026-11-02.md` (git history).
 
 | Handy commit (exact SHA and subject)                                                                                                           | What remains deferred in Grain                                                                                                                                                                                                                                                                                                   | Next review / completion evidence                                                                                                                                                           |
 | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -31,7 +31,7 @@ complete 48 kHz to 16 kHz tail plus filter delay through the actual recorder and
 journal-only sink. Physical-device acceptance is still distinct from this test.
 
 The detailed merge resolutions and budget rationale are in
-[REVIEW-2026-09-23.md](REVIEW-2026-09-23.md). Structured decisions for mapped or
+the retired `Upstream/REVIEW-2026-09-23.md` (git history). Structured decisions for mapped or
 suppressed paths are in `.tether/decisions/`. Remove a deferred row only when the
 Grain runtime destination, behavioral verification, and verdict note (where
 applicable) are recorded together.

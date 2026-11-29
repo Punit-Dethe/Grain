@@ -67,7 +67,7 @@ the audit's diagnostic PKFW output; correcting it to the production independent
 window output resolves that test setup failure. Native CI passes Windows,
 Linux and macOS at the exact source pin:
 https://github.com/Punit-Dethe/transcribe.cpp/actions/runs/39026846446.
-Current Grain worker integration evidence is in Upstream/SYNC-2026-10-17.md.
+Current Grain worker integration evidence is in the retired Upstream/SYNC-2026-10-17.md (git history).
 Installer and real microphone acceptance remain separate from these tests.
 
 The capability error handling adds 17 measured divergence lines to the current

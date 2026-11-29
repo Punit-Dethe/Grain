@@ -1,4 +1,4 @@
-# Merge policy for upstream (Handy) syncs — see Upstream/UPSTREAM.md.
+# Merge policy for upstream (Handy) syncs — run by tether; see .tether/notes/README.md.
 #
 # `merge=ours` keeps Grain's version whenever a file conflicts during an
 # upstream merge. It requires the driver to be defined once per clone:
@@ -21,7 +21,6 @@ CONTRIBUTING.md    merge=ours
 CONTRIBUTING_TRANSLATIONS.md merge=ours
 docs/**            merge=ours
 website/**         merge=ours
-Upstream/**        merge=ours
 .tether/**         merge=ours
 
 # Grain-owned CI (upstream workflows do not apply to this repo)

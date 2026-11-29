@@ -36,7 +36,7 @@ and Handy capture action. Streaming capability chooses Handy's streaming VAD
 and live decode; non-streaming models use its offline/chunked/batch policy.
 Exact reviewed TDT v2/v3 models route to Flow; translation uses the shared
 capture action. There is no separate Streaming shortcut or model slot.
-See [the convergence record](DICTATION-CONVERGENCE-2026-11-06.md).
+See [the convergence record](DICTATION-CONVERGENCE.md).
 
 Speech provider types, commands, cloud toggles and STT credential maps no longer
 exist in the product contract. Unknown development settings are ignored and

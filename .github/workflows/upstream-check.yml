@@ -16,7 +16,7 @@ name: Upstream Check
 # A second job runs scripts/grain_seams.py: Grain's own seams with the Handy
 # tree (grain_* alias coverage, overlay wiring, the transcribe.cpp pin).
 #
-# See Upstream/UPSTREAM.md.
+# See .tether/notes/README.md.
 
 on:
   push:

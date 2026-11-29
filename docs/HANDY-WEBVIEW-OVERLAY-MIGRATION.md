@@ -1,6 +1,6 @@
 # Handy WebView overlay migration
 
-Status: implementation verified; the user accepted real Windows app visuals/behavior on 2026-10-04. Hardware disconnect recovery, RAM measurements and cross-platform acceptance remain separate. Current maintenance ownership and upstream-review contract: [Upstream/OVERLAY-MAINTENANCE.md](../Upstream/OVERLAY-MAINTENANCE.md).
+Status: implementation verified; the user accepted real Windows app visuals/behavior on 2026-10-04. Hardware disconnect recovery, RAM measurements and cross-platform acceptance remain separate. Current maintenance ownership and upstream-review contract: [.tether/notes/OVERLAY-MAINTENANCE.md](../.tether/notes/OVERLAY-MAINTENANCE.md).
 
 Current recording preference: None hides pills in all capture modes; Compact keeps all modes compact; Live preview expands only for the Streaming shortcut.
 
@@ -119,7 +119,7 @@ Preserve the existing waveform's presentation math from `crates/grain-pill/src/l
 2026-10-24 update: the user supersedes the extra `0.012` floor and `0.45` amplitude
 curve above. The current renderer consumes Handy's normalized scale without
 that second sensitivity adjustment, while retaining RMS aggregation and all
-motion/geometry. See [the current contract](../Upstream/OVERLAY-MAINTENANCE.md#waveform-input-sensitivity--2026-10-24).
+motion/geometry. See [the current contract](../.tether/notes/OVERLAY-MAINTENANCE.md#waveform-input-sensitivity--2026-10-24).
 
 Existing window bounds (Handy: compact 256×50, streaming 400×120) do not contain Grain's wider live card unchanged. Use a small geometry hook with one source of truth for CSS/native bounds; preserve upstream positioning math. Source tokens and the supplied Grain images define colors for each element: the existing `ACCENT` constant does not justify recoloring the pale waveform visible in these references.
 
@@ -248,6 +248,6 @@ Verification: TypeScript/Vite production build, lint, all 118 frontend tests, al
 
 ### Upstream maintenance close-out
 
-The accepted implementation is now covered by the current `Upstream/OVERLAY-MAINTENANCE.md` contract, runbook and generated divergence map. Machine-readable review routes cover native overlay, owned presentation/entry/CSS/events, settings/store controls, capture readiness callers, recorder and audio manager, and transcription/working-state hydration. Existing preflight and CI policy gates now protect the active shared module and owned entry; the automatic sync PR checklist names the overlay contract.
+The accepted implementation is now covered by the current `.tether/notes/OVERLAY-MAINTENANCE.md` contract, runbook and generated divergence map. Machine-readable review routes cover native overlay, owned presentation/entry/CSS/events, settings/store controls, capture readiness callers, recorder and audio manager, and transcription/working-state hydration. Existing preflight and CI policy gates now protect the active shared module and owned entry; the automatic sync PR checklist names the overlay contract.
 
 Historical mapped capture commits were reviewed through the verdict CLI. Pending ports use an explicit deferred outcome tied to a full-SHA deferred queue row. The audit corrected an older overstatement of full #1874 parity: successful default-open persistence is present, while CPAL stream-error reopening remains queued. Earshot/ring-buffer ports remain pending and the tail-loss bug class is covered by Grain's existing resampler drain. No accepted UI, capture semantics or microphone behavior changed during this maintenance phase.

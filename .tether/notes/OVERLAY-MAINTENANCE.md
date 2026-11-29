@@ -2,10 +2,10 @@
 
 Current policy, audited 2026-10-04. Read this when upstream changes recording
 windows, microphone readiness/levels, capture actions, streaming text, or pill
-settings. The process remains [UPSTREAM.md](UPSTREAM.md); this document specifies
+settings. The process is tether's ([AGENT.md](../AGENT.md)); this document specifies
 what its existing review and verification gates must cover. The pinned Handy
 reference, implementation history and build evidence are in the
-[migration record](../docs/HANDY-WEBVIEW-OVERLAY-MIGRATION.md).
+[migration record](../../docs/HANDY-WEBVIEW-OVERLAY-MIGRATION.md).
 
 ## Ownership and integration seams
 
@@ -47,7 +47,7 @@ stays compact. There is no separate Streaming model, binding or action.
 The coordinator resolves through `grain_dictation_routing.rs` at start and
 retains that action for stop/PTT release even if settings change.
 `transcribe_realtime` remains internal; the optional AI key uses the same
-selected model. See [the convergence record](DICTATION-CONVERGENCE-2026-11-06.md).
+selected model. See [the convergence record](DICTATION-CONVERGENCE.md).
 
 Preserve the always-dark `#1F1F21` surface and `#474749` border, neutral gray
 accents, foreground icon, and original Grain waveform response. Waveform is the

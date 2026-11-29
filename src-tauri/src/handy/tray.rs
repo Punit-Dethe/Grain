@@ -89,7 +89,7 @@ fn windows_taskbar_theme() -> Option<AppTheme> {
 /// Gets the appropriate icon path.
 ///
 /// [GRAIN] Grain ships ONE branded tray icon rather than upstream's
-/// theme x state matrix (see UPSTREAM-DIVERGENCE.md), so `theme` and the
+/// theme x state matrix (see .tether/notes/DEVIATIONS.md), so `theme` and the
 /// non-idle states collapse to the same asset. The `warning` badge IS honoured:
 /// "your shortcuts are being swallowed" is exactly the state a tray icon should
 /// be able to show, and upstream ships the artwork.
