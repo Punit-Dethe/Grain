@@ -2,10 +2,11 @@ adopted = ["src/app/components/icons/ResetIcon.tsx", "src/app/components/setting
 
 [files]
 "src-tauri/.gitignore" = 5
-"src-tauri/Cargo.toml" = 197
-"src-tauri/build.rs" = 12
+"src-tauri/Cargo.toml" = 201
+"src-tauri/build.rs" = 26
 "src-tauri/capabilities/default.json" = 16
 "src-tauri/capabilities/desktop.json" = 2
+"src-tauri/nsis/installer.nsi" = 17
 "src-tauri/resources/default_settings.json" = 2
 "src-tauri/src/handy/actions.rs" = 887
 "src-tauri/src/handy/audio_toolkit/audio/decode.rs" = 2
@@ -13,6 +14,7 @@ adopted = ["src/app/components/icons/ResetIcon.tsx", "src/app/components/setting
 "src-tauri/src/handy/audio_toolkit/audio/sink/tests.rs" = 16
 "src-tauri/src/handy/audio_toolkit/mod.rs" = 4
 "src-tauri/src/handy/catalog/mod.rs" = 7
+"src-tauri/src/handy/cli.rs" = 2
 "src-tauri/src/handy/clipboard.rs" = 58
 "src-tauri/src/handy/commands/history.rs" = 6
 "src-tauri/src/handy/commands/mod.rs" = 20
@@ -30,7 +32,7 @@ adopted = ["src/app/components/icons/ResetIcon.tsx", "src/app/components/setting
 "src-tauri/src/handy/managers/transcription/job.rs" = 37
 "src-tauri/src/handy/managers/transcription_jobs.rs" = 100
 "src-tauri/src/handy/overlay.rs" = 37
-"src-tauri/src/handy/portable.rs" = 28
+"src-tauri/src/handy/portable.rs" = 44
 "src-tauri/src/handy/secure_input.rs" = 10
 "src-tauri/src/handy/shortcut/handler.rs" = 7
 "src-tauri/src/handy/shortcut/handy_keys.rs" = 10
@@ -39,13 +41,13 @@ adopted = ["src/app/components/icons/ResetIcon.tsx", "src/app/components/setting
 "src-tauri/src/handy/transcription_coordinator.rs" = 100
 "src-tauri/src/handy/tray.rs" = 50
 "src-tauri/src/handy/utils.rs" = 57
-"src-tauri/src/lib.rs" = 1371
+"src-tauri/src/lib.rs" = 1364
+"src-tauri/src/main.rs" = 16
 "src-tauri/tauri.conf.json" = 33
 
 [unmarked]
 "src-tauri/.gitignore" = 2
-"src-tauri/Cargo.toml" = 21
-"src-tauri/build.rs" = 5
+"src-tauri/Cargo.toml" = 20
 "src-tauri/capabilities/default.json" = 2
 "src-tauri/capabilities/desktop.json" = 1
 "src-tauri/resources/default_settings.json" = 1
