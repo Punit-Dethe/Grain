@@ -35,10 +35,12 @@ const WAVE_RENDER_SCALE: u32 = 2;
 const WAVE_IMG_W: u32 = (WAVE_WIDTH as u32) * WAVE_RENDER_SCALE;
 const WAVE_IMG_H: u32 = (WAVE_HEIGHT as u32) * WAVE_RENDER_SCALE;
 
-/// Per-word smooth fade-in parameters for live preview text.
-const WORD_FADE_MS: f32 = 260.0;
-const WORD_STAGGER_MS: u64 = 28;
-const WORD_MAX_STAGGER_MS: u64 = 96;
+/// Unified phrase-set smooth fade-in parameters for live preview text.
+/// Rapid incremental ASR updates are briefly coalesced into a natural phrase
+/// set so the whole set fades in together smoothly instead of popping word by word.
+const WORD_FADE_MS: f32 = 340.0;
+const PHRASE_COALESCE_MS: u64 = 120;
+const PHRASE_FLUSH_WORDS: usize = 3;
 const MAX_LIVE_LINES: usize = 8;
 const MAX_WIDTH_CACHE: usize = 256;
 
@@ -58,8 +60,9 @@ struct PlacedWord {
     opacity: f32,
 }
 
-/// Tracks live preview words across streaming updates so unchanged prefix words
-/// keep their fade state while newly arrived or revised words smoothly fade in.
+/// Tracks live preview words across streaming updates, coalescing rapid partial
+/// ticks into natural phrase sets that fade in together smoothly while keeping
+/// already-displayed words rock-solid.
 struct LiveTextTracker {
     all_words: Vec<(String, Instant)>,
     placed: Vec<PlacedWord>,
@@ -70,6 +73,8 @@ struct LiveTextTracker {
     last_text: String,
     last_max_w: f32,
     last_rtl: bool,
+    pending_text: Option<String>,
+    pending_since: Option<Instant>,
     content_h: f32,
     any_fading: bool,
 }
@@ -86,6 +91,8 @@ impl LiveTextTracker {
             last_text: String::new(),
             last_max_w: 0.0,
             last_rtl: false,
+            pending_text: None,
+            pending_since: None,
             content_h: 0.0,
             any_fading: false,
         }
@@ -100,6 +107,8 @@ impl LiveTextTracker {
         self.placed.clear();
         self.model.set_vec(Vec::new());
         self.last_text.clear();
+        self.pending_text = None;
+        self.pending_since = None;
         self.content_h = 0.0;
         self.any_fading = false;
         if clear_cache {
@@ -139,14 +148,53 @@ impl LiveTextTracker {
         w
     }
 
-    fn set_text(&mut self, ui: &OverlayWindow, text: &str, rtl: bool, now: Instant) {
+    /// Submit updated streaming text. First words of a session, empty clears,
+    /// `flush_now` (e.g. transcribing/working), or bursts of >= PHRASE_FLUSH_WORDS
+    /// commit immediately; smaller mid-phrase increments coalesce briefly so a
+    /// complete phrase set fades in together smoothly.
+    fn submit_text(
+        &mut self,
+        ui: &OverlayWindow,
+        text: &str,
+        rtl: bool,
+        flush_now: bool,
+        now: Instant,
+    ) {
         let max_w = ui.get_live_max_line_width().max(40.0);
         if text == self.last_text
+            && self.pending_text.is_none()
             && (max_w - self.last_max_w).abs() < 0.5
             && rtl == self.last_rtl
         {
             return;
         }
+
+        let new_word_count = text.split_whitespace().count();
+        let is_initial = self.all_words.is_empty();
+        let added_words = new_word_count.saturating_sub(self.all_words.len());
+        let width_or_dir_changed =
+            (max_w - self.last_max_w).abs() >= 0.5 || rtl != self.last_rtl;
+
+        if flush_now
+            || is_initial
+            || new_word_count == 0
+            || added_words >= PHRASE_FLUSH_WORDS
+            || width_or_dir_changed
+        {
+            self.pending_text = None;
+            self.pending_since = None;
+            self.commit_text(ui, text, rtl, now);
+            return;
+        }
+
+        self.pending_text = Some(text.to_string());
+        if self.pending_since.is_none() {
+            self.pending_since = Some(now);
+        }
+    }
+
+    fn commit_text(&mut self, ui: &OverlayWindow, text: &str, rtl: bool, now: Instant) {
+        let max_w = ui.get_live_max_line_width().max(40.0);
         self.last_text.clear();
         self.last_text.push_str(text);
         self.last_max_w = max_w;
@@ -166,7 +214,8 @@ impl LiveTextTracker {
         self.ensure_metrics(ui);
 
         // Preserve existing `born_at` timestamps for the matching word prefix so
-        // settled words never flicker and mid-fade words continue smoothly.
+        // settled words never flicker. All newly arrived words in this phrase set
+        // share the same `born_at = now` so they fade in smoothly together as one set.
         let common = self
             .all_words
             .iter()
@@ -174,10 +223,8 @@ impl LiveTextTracker {
             .take_while(|((old, _), new)| old.as_str() == **new)
             .count();
         self.all_words.truncate(common);
-        for (i, tok) in tokens[common..].iter().enumerate() {
-            let stagger = ((i as u64) * WORD_STAGGER_MS).min(WORD_MAX_STAGGER_MS);
-            self.all_words
-                .push(((*tok).to_string(), now + Duration::from_millis(stagger)));
+        for tok in &tokens[common..] {
+            self.all_words.push(((*tok).to_string(), now));
         }
 
         // Measure and greedily wrap words into lines.
@@ -274,7 +321,16 @@ impl LiveTextTracker {
         ui.set_live_content_h(self.content_h);
     }
 
-    fn tick_fades(&mut self, now: Instant) {
+    fn tick(&mut self, ui: &OverlayWindow, rtl: bool, now: Instant) {
+        if let Some(since) = self.pending_since {
+            if now.duration_since(since) >= Duration::from_millis(PHRASE_COALESCE_MS) {
+                if let Some(pending) = self.pending_text.take() {
+                    self.pending_since = None;
+                    self.commit_text(ui, &pending, rtl, now);
+                }
+            }
+        }
+
         if !self.any_fading {
             return;
         }
@@ -676,7 +732,8 @@ fn sync_ui(ui: &OverlayWindow, st: &mut RuntimeState) {
     ui.set_live_open(live_open);
     let rtl = st.strings.rtl;
     if live_open {
-        st.live_text.set_text(ui, &live_text, rtl, Instant::now());
+        st.live_text
+            .submit_text(ui, &live_text, rtl, busy, Instant::now());
     } else {
         st.live_text.reset(ui, false);
     }
@@ -722,8 +779,9 @@ fn update_timers(ui_weak: &slint::Weak<OverlayWindow>, state_rc: &Rc<RefCell<Run
                         return;
                     }
 
-                    // Advance smooth per-word fade-in for newly arrived live preview text.
-                    st.live_text.tick_fades(now);
+                    // Flush coalesced phrase sets and advance smooth unified fade-in.
+                    let rtl = st.strings.rtl;
+                    st.live_text.tick(&ui, rtl, now);
 
                     let is_streaming = st.presentation.state == "streaming";
                     let busy = if is_streaming {
@@ -1431,7 +1489,8 @@ mod visual_tests {
         let snap_dir = std::env::var("GRAIN_SNAP_DIR").ok();
 
         let render_frame = |name: Option<&str>, w: u32, h: u32, st: &mut RuntimeState| -> Vec<TestPx> {
-            st.live_text.tick_fades(Instant::now());
+            let rtl = st.strings.rtl;
+            st.live_text.tick(&ui, rtl, Instant::now());
             slint::platform::update_timers_and_animations();
             win.request_redraw();
             let sw = (w * 2) as usize;
@@ -1549,12 +1608,12 @@ mod visual_tests {
         let first_new_opacity = st.live_text.placed[5].opacity;
         let last_new_opacity = st.live_text.placed.last().unwrap().opacity;
         assert!(
-            first_new_opacity > 0.3 && first_new_opacity < 0.99,
-            "first new word should be mid-fade at 120ms: {first_new_opacity}"
+            first_new_opacity > 0.3 && first_new_opacity < 0.95,
+            "new phrase set should be mid-fade at 120ms: {first_new_opacity}"
         );
         assert!(
-            last_new_opacity > 0.0 && last_new_opacity < first_new_opacity,
-            "later new words should smoothly trail earlier ones: first={first_new_opacity}, last={last_new_opacity}"
+            (last_new_opacity - first_new_opacity).abs() < 0.01,
+            "all words in the incoming phrase set must fade in together: first={first_new_opacity}, last={last_new_opacity}"
         );
 
         std::thread::sleep(Duration::from_millis(450));

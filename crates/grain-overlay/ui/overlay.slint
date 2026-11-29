@@ -4,12 +4,13 @@
 // Agent & Recall panels remain in WebView.
 
 component CancelButton inherits Rectangle {
+    in property <bool> enabled: true;
     callback clicked();
 
     width: 22px;
     height: 22px;
     border-radius: 11px;
-    background: ta.has-hover ? #e4e4df33 : #e4e4df14;
+    background: (ta.has-hover && enabled) ? #e4e4df33 : #e4e4df14;
     animate background { duration: 150ms; easing: ease; }
 
     Path {
@@ -21,7 +22,7 @@ component CancelButton inherits Rectangle {
         viewbox-y: 0;
         viewbox-width: 16;
         viewbox-height: 16;
-        stroke: ta.has-hover ? #fbfbfb : #a3a09a;
+        stroke: (ta.has-hover && enabled) ? #fbfbfb : #a3a09a;
         stroke-width: 1.5px;
         stroke-line-cap: round;
         commands: "M 4 4 L 12 12 M 12 4 L 4 12";
@@ -29,7 +30,8 @@ component CancelButton inherits Rectangle {
     }
 
     ta := TouchArea {
-        mouse-cursor: pointer;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
         clicked => { root.clicked(); }
     }
 }
@@ -38,24 +40,32 @@ component OfferButton inherits Rectangle {
     in property <string> label;
     in property <bool> primary: false;
     in property <bool> disabled: false;
+    in property <bool> busy: false;
     callback clicked();
 
+    // Matches overlay.css .grain-confirmation-actions button:
+    // min-height: 36px; padding: 6px 14px; border-radius: 8px; 12px/500.
     height: 36px;
-    width: max(92px, txt.preferred-width + 28px);
+    width: txt.preferred-width + 28px;
     border-radius: 8px;
     border-width: 1px;
-    border-color: primary ? #f4f4f2 : #424242;
+    border-color: primary
+        ? (ta.has-hover && !disabled ? #cfcfcd : #f4f4f2)
+        : (ta.has-hover && !disabled ? #383838 : #424242);
     background: primary
-        ? (ta.has-hover && !disabled ? #d8d8d4 : #f4f4f2)
-        : (ta.has-hover && !disabled ? #262626 : #171717);
-    opacity: disabled ? 0.55 : 1.0;
+        ? (ta.has-hover && !disabled ? #cfcfcd : #f4f4f2)
+        : (ta.has-hover && !disabled ? #131313 : #171717);
+    opacity: busy ? 0.55 : 1.0;
 
     animate background { duration: 120ms; easing: ease; }
+    animate border-color { duration: 120ms; easing: ease; }
     animate opacity { duration: 120ms; easing: ease; }
 
     txt := Text {
         text: root.label;
-        color: root.primary ? #0b0b0b : #f4f4f2;
+        color: root.primary
+            ? #0b0b0b
+            : (ta.has-hover && !root.disabled ? #cfcfcd : #f4f4f2);
         font-size: 12px;
         font-weight: 500;
         horizontal-alignment: center;
@@ -244,9 +254,10 @@ export component OverlayWindow inherits Window {
     // 1. DICTATION CARD (Compact Pill + Expanding Live Preview Panel)
     // =========================================================================
     if is-dictation: Rectangle {
-        // Animate ONLY the 4px show/hide entrance offset so `y = root.height - self.height`
-        // tracks height growth with zero frame lag (no downward push or bounce-back).
-        property <length> enter-y: root.shown ? 0px : (root.anchor-top ? -4px : 4px);
+        // Animate ONLY the 4px show/hide entrance offset on streaming cards so
+        // `y = root.height - self.height` tracks height growth with zero frame lag.
+        // Compact pills fade cleanly in place (matching overlay.css .ov-fade).
+        property <length> enter-y: (root.shown || !root.is-streaming) ? 0px : (root.anchor-top ? -4px : 4px);
         property <float> open-t: root.is-live-open ? 1.0 : 0.0;
         property <length> card-h: 40px + text-region.height;
 
@@ -266,7 +277,7 @@ export component OverlayWindow inherits Window {
 
         animate width { duration: 460ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
         animate border-radius { duration: 460ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-        animate opacity { duration: 220ms; easing: ease-out; }
+        animate opacity { duration: 200ms; easing: ease-out; }
 
         // Prompt-recording warm amber/orange/yellow gradient wash rising from the base.
         Rectangle {
@@ -305,7 +316,7 @@ export component OverlayWindow inherits Window {
             opacity: root.is-live-open ? 1.0 : 0.0;
 
             animate height { duration: 440ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-            animate opacity { duration: 260ms; easing: ease; }
+            animate opacity { duration: 280ms; delay: 60ms; easing: ease-out; }
 
             // Each word is drawn once at its wrapped coordinate with its own smooth
             // fade-in opacity driven from Rust. No cursor/caret is shown.
@@ -397,12 +408,12 @@ export component OverlayWindow inherits Window {
             }
 
             // Center slot: analytical SDF 13-bar waveform (listening) OR status label (working).
-            // Track parent.width directly via `open-t` (no separate `animate x`) so the
-            // waveform stays dead-center throughout the 460ms pill -> live expansion.
+            // Anchor directly to `(parent.width - self.width) / 2` plus only the small
+            // closed-state offset scaled by `(1 - open-t)` so the waveform remains dead-center
+            // in screen space with zero sideways lag as the pill unfolds outward.
             if !root.working: Waveform {
-                property <length> closed-x: 10px + (root.show-closed-left ? 30px : 0px);
-                property <length> open-x: (parent.width - self.width) / 2;
-                x: closed-x + (open-x - closed-x) * open-t;
+                property <length> closed-offset: (10px + (root.show-closed-left ? 30px : 0px)) - (root.rest-width - self.width) / 2;
+                x: (parent.width - self.width) / 2 + closed-offset * (1.0 - open-t);
                 y: (parent.height - self.height) / 2;
                 wave-image: root.wave-image;
             }
@@ -432,10 +443,14 @@ export component OverlayWindow inherits Window {
                 animate opacity { duration: 240ms; delay: 80ms; easing: ease; }
             }
 
-            // Cancel button: pinned 10px from the right edge of the expanding card.
-            if root.effective-show-close: CancelButton {
+            // Cancel button: pinned 10px from the right edge of the expanding card,
+            // smoothly fading in if hidden on the compact pill.
+            CancelButton {
                 x: parent.width - 10px - self.width;
                 y: (parent.height - self.height) / 2;
+                enabled: root.effective-show-close;
+                opacity: root.effective-show-close ? 1.0 : 0.0;
+                animate opacity { duration: 220ms; easing: ease; }
                 clicked => { root.cancel-clicked(); }
             }
         }
@@ -445,11 +460,11 @@ export component OverlayWindow inherits Window {
     // 2. STATUS / ERROR NOTICE PILL
     // =========================================================================
     if mode == "notice": Rectangle {
-        property <length> enter-y: root.shown ? 0px : (root.anchor-top ? -4px : 4px);
-        animate enter-y { duration: 200ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+        property <length> enter-y: root.shown ? 0px : (root.anchor-top ? 4px : -4px);
+        animate enter-y { duration: 240ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
 
-        width: min(244px, max(120px, root.width - 16px));
-        height: max(44px, notice-txt.preferred-height + 16px);
+        width: min(228px, max(120px, root.width - 16px));
+        height: max(46px, notice-txt.preferred-height + 16px);
         x: (root.width - self.width) / 2;
         y: (root.anchor-top ? 0px : (root.height - self.height)) + enter-y;
         border-radius: 16px;
@@ -458,13 +473,13 @@ export component OverlayWindow inherits Window {
         background: #0b0b0b;
         opacity: root.shown ? 1.0 : 0.0;
 
-        animate opacity { duration: 200ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+        animate opacity { duration: 240ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
 
         HorizontalLayout {
             padding-left: 12px;
             padding-right: 12px;
-            padding-top: 6px;
-            padding-bottom: 6px;
+            padding-top: 4px;
+            padding-bottom: 4px;
             spacing: 10px;
             alignment: center;
 
@@ -474,7 +489,7 @@ export component OverlayWindow inherits Window {
                 border-radius: 6px;
                 background: #202020;
 
-                // Clipboard outline glyph
+                // Clipboard outline glyph (Lucide Clipboard 16px, strokeWidth 1.6)
                 Path {
                     x: 5px;
                     y: 5px;
@@ -485,7 +500,7 @@ export component OverlayWindow inherits Window {
                     viewbox-width: 24;
                     viewbox-height: 24;
                     stroke: #d9d9d6;
-                    stroke-width: 1.8px;
+                    stroke-width: 1.6px;
                     stroke-line-cap: round;
                     stroke-line-join: round;
                     commands: "M 9 3 L 15 3 L 15 6 L 9 6 Z M 15 5 L 18 5 L 18 20 L 6 20 L 6 5 L 9 5";
@@ -495,7 +510,7 @@ export component OverlayWindow inherits Window {
             notice-txt := Text {
                 text: root.notice-text;
                 color: #f4f4f2;
-                font-size: 13px;
+                font-size: 14px;
                 font-weight: 500;
                 vertical-alignment: center;
                 wrap: word-wrap;
@@ -506,10 +521,11 @@ export component OverlayWindow inherits Window {
 
     // =========================================================================
     // 3. CONFIRMATION OFFER CARD (Copy to Clipboard / Add to Dictionary)
+    // Exact 1:1 match to overlay.css .grain-confirmation-offer
     // =========================================================================
     if mode == "clipboard" || mode == "dictionary": Rectangle {
-        property <length> enter-y: root.shown ? 0px : (root.anchor-top ? -4px : 4px);
-        animate enter-y { duration: 220ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+        property <length> enter-y: root.shown ? 0px : (root.anchor-top ? 4px : -4px);
+        animate enter-y { duration: 240ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
 
         width: min(356px, max(200px, root.width - 16px));
         height: min(root.height, offer-layout.preferred-height);
@@ -522,14 +538,14 @@ export component OverlayWindow inherits Window {
         clip: true;
         opacity: root.shown ? 1.0 : 0.0;
 
-        animate opacity { duration: 220ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+        animate opacity { duration: 240ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
 
         offer-layout := VerticalLayout {
             padding-left: 24px;
             padding-right: 24px;
             padding-top: 20px;
             padding-bottom: 20px;
-            spacing: 10px;
+            spacing: 8px;
             alignment: center;
 
             Text {
@@ -544,7 +560,7 @@ export component OverlayWindow inherits Window {
             // Dictionary diff row: original (strikethrough) -> corrected (bold)
             if root.mode == "dictionary": HorizontalLayout {
                 alignment: center;
-                spacing: 10px;
+                spacing: 12px;
 
                 Rectangle {
                     width: min(130px, orig-txt.preferred-width);
@@ -556,7 +572,7 @@ export component OverlayWindow inherits Window {
                         height: parent.height;
                         text: root.dict-original;
                         color: #a3a09a;
-                        font-size: 16px;
+                        font-size: 17px;
                         vertical-alignment: center;
                         overflow: elide;
                     }
@@ -564,26 +580,34 @@ export component OverlayWindow inherits Window {
                     // Strikethrough line across original word
                     Rectangle {
                         x: 0px;
-                        y: parent.height / 2;
+                        y: parent.height / 2 + 1px;
                         width: parent.width;
-                        height: 1.3px;
+                        height: 1.2px;
                         background: #a3a09a;
                     }
                 }
 
-                // Right arrow icon
-                Path {
+                // Exact Lucide ArrowRight (14x14 centered vertically)
+                Rectangle {
                     width: 14px;
                     height: 24px;
-                    viewbox-x: 0;
-                    viewbox-y: 0;
-                    viewbox-width: 16;
-                    viewbox-height: 16;
-                    stroke: #a3a09a;
-                    stroke-width: 1.6px;
-                    stroke-line-cap: round;
-                    stroke-line-join: round;
-                    commands: "M 3 8 L 13 8 M 9 4 L 13 8 L 9 12";
+                    background: transparent;
+
+                    Path {
+                        x: 0px;
+                        y: 5px;
+                        width: 14px;
+                        height: 14px;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        stroke: #a3a09a;
+                        stroke-width: 2px;
+                        stroke-line-cap: round;
+                        stroke-line-join: round;
+                        commands: "M 5 12 L 19 12 M 12 5 L 19 12 L 12 19";
+                    }
                 }
 
                 Text {
@@ -591,22 +615,23 @@ export component OverlayWindow inherits Window {
                     height: 24px;
                     text: root.dict-corrected;
                     color: #f4f4f2;
-                    font-size: 16px;
+                    font-size: 17px;
                     font-weight: 700;
                     vertical-alignment: center;
                     overflow: elide;
                 }
             }
 
-            // Action buttons
+            // Action buttons (margin-block-start: 10px, gap: 10px)
             HorizontalLayout {
-                padding-top: 4px;
+                padding-top: 10px;
                 spacing: 10px;
                 alignment: center;
 
                 OfferButton {
                     label: root.offer-accept;
                     primary: true;
+                    busy: root.offer-busy;
                     disabled: root.offer-busy || !root.shown;
                     clicked => { root.offer-accept-clicked(); }
                 }
@@ -614,18 +639,19 @@ export component OverlayWindow inherits Window {
                 OfferButton {
                     label: root.offer-decline;
                     primary: false;
+                    busy: root.offer-busy;
                     disabled: root.offer-busy || !root.shown;
                     clicked => { root.offer-decline-clicked(); }
                 }
             }
         }
 
-        // Smooth linear countdown bar along bottom edge
+        // Smooth linear countdown bar inset inside the 1px bottom border (inset-inline: 16px)
         if root.offer-has-countdown: Rectangle {
             property <length> max-bar-w: max(0px, parent.width - 32px);
             property <length> bar-w: max-bar-w * clamp(root.countdown-progress, 0.0, 1.0);
             x: root.rtl ? (parent.width - 16px - bar-w) : 16px;
-            y: parent.height - 2px;
+            y: parent.height - 3px;
             width: bar-w;
             height: 2px;
             background: #ffffff;
