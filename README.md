@@ -34,7 +34,7 @@ Grain does a few different jobs. Most people start with one and grow into the re
 | Turn rough speech into polished writing             | [AI cleanup](#ai-cleanup-optional) |
 | Ask for things out loud: rewrite, explain, look up  | [Agent](#agent)                    |
 | Capture meetings and calls without taking notes     | [Recall](#recall-meetings)         |
-| Let the Agent work with your browser, the web, apps | [Extensions](#extensions)          |
+| Let the Agent use your apps, like GitHub and Notion | [Extensions](#extensions)          |
 | Teach Grain your names, phrases and writing style   | [Personalize](#personalize)        |
 
 Everything beyond plain dictation is optional. Turn on what helps you and ignore the rest; switched-off features don't run in the background.
@@ -76,7 +76,7 @@ Press the Agent key and ask for something. Select text first and the Agent works
 - **See my screen (optional).** Let the Agent look at the window you're in, so you can ask about what you're looking at.
 - **Read replies aloud (optional).** Replies spoken in a natural voice generated on your computer. Choose from several voices.
 - **Interactive answers.** Some replies come as small cards (a weather card, a list of places) instead of a wall of text. Turn this off if you prefer plain replies.
-- **More with extensions.** Give the Agent tools such as web search or your browser. See [Extensions](#extensions).
+- **More with extensions.** Give the Agent tools from your apps, like GitHub or Notion. See [Extensions](#extensions).
 
 _Who it's for:_ anyone who'd like a quick helper one keypress away, for rewriting, explaining, answering, and small tasks.
 
@@ -94,13 +94,10 @@ _Who it's for:_ people in lots of calls, students, interviewers, anyone who's ti
 
 ## Extensions
 
-Extensions give the Agent extra abilities. They're optional, and you're asked before the Agent does anything that changes something on your behalf.
+Extensions let the Agent use MCP tools: connect apps like GitHub, Notion or Linear, and the Agent can work with them for you. They're optional, and you're asked before the Agent does anything that changes something on your behalf.
 
-- **Web search.** Look things up and read pages.
-- **Grain Pilot.** Lets the Agent work in your web browser through a companion browser extension.
-- **Grain Recall.** Lets the Agent search your meeting history.
-- **Your apps.** Connect services like GitHub, Notion, Linear, calendars and many more from a built-in catalogue, usually in one click.
-- **Bring your own.** Advanced users can add any compatible tool server (MCP).
+- **One-click catalogue.** Pick a service from the built-in list and sign in; most connect in one click.
+- **Bring your own.** Advanced users can add any compatible MCP server.
 
 _Who it's for:_ people who want the Agent to actually get things done, not just talk.
 
