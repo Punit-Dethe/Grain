@@ -355,7 +355,7 @@ fn generate_overlay_translations() {
     let out_dir = std::env::var("OUT_DIR").unwrap();
     let locales_dir = Path::new("../src/app/i18n/locales");
 
-    const KEYS: [(&str, &str, &str); 13] = [
+    const KEYS: [(&str, &str, &str); 12] = [
         ("transcribing", "overlay", "transcribing"),
         ("processing", "overlay", "processing"),
         ("loading_model", "handySync", "loadingModel"),
@@ -367,7 +367,6 @@ fn generate_overlay_translations() {
         ("dictionary_accept", "dictionarySuggestion", "accept"),
         ("dictionary_dismiss", "dictionarySuggestion", "dismiss"),
         ("dictionary_error", "dictionarySuggestion", "error"),
-        ("agent_starting", "agent", "notchStarting"),
         ("agent_listening", "agent", "notchListening"),
     ];
 

@@ -53,6 +53,7 @@ const WORD_FADE_MS: f32 = 340.0;
 const PHRASE_COALESCE_MS: u64 = 120;
 const PHRASE_FLUSH_WORDS: usize = 3;
 const MAX_LIVE_LINES: usize = 8;
+const MAX_TRACKED_WORDS: usize = 128;
 const MAX_WIDTH_CACHE: usize = 256;
 
 fn word_fade_opacity(born_at: Instant, now: Instant) -> f32 {
@@ -76,6 +77,7 @@ struct PlacedWord {
 /// already-displayed words rock-solid.
 struct LiveTextTracker {
     all_words: Vec<(String, Instant)>,
+    window_offset: usize,
     placed: Vec<PlacedWord>,
     model: Rc<VecModel<LiveWord>>,
     width_cache: HashMap<String, f32>,
@@ -94,6 +96,7 @@ impl LiveTextTracker {
     fn new() -> Self {
         Self {
             all_words: Vec::new(),
+            window_offset: 0,
             placed: Vec::new(),
             model: Rc::new(VecModel::default()),
             width_cache: HashMap::new(),
@@ -115,6 +118,7 @@ impl LiveTextTracker {
 
     fn reset(&mut self, ui: &OverlayWindow, clear_cache: bool) {
         self.all_words.clear();
+        self.window_offset = 0;
         self.placed.clear();
         self.model.set_vec(Vec::new());
         self.last_text.clear();
@@ -123,7 +127,11 @@ impl LiveTextTracker {
         self.content_h = 0.0;
         self.any_fading = false;
         if clear_cache {
+            self.all_words.shrink_to_fit();
+            self.placed.shrink_to_fit();
+            self.last_text.shrink_to_fit();
             self.width_cache.clear();
+            self.width_cache.shrink_to_fit();
             self.space_w = 0.0;
             self.line_h = 0.0;
         }
@@ -181,8 +189,9 @@ impl LiveTextTracker {
         }
 
         let new_word_count = text.split_whitespace().count();
-        let is_initial = self.all_words.is_empty();
-        let added_words = new_word_count.saturating_sub(self.all_words.len());
+        let prev_word_count = self.window_offset + self.all_words.len();
+        let is_initial = prev_word_count == 0;
+        let added_words = new_word_count.saturating_sub(prev_word_count);
         let width_or_dir_changed =
             (max_w - self.last_max_w).abs() >= 0.5 || rtl != self.last_rtl;
 
@@ -214,6 +223,7 @@ impl LiveTextTracker {
         let tokens: Vec<&str> = text.split_whitespace().collect();
         if tokens.is_empty() {
             self.all_words.clear();
+            self.window_offset = 0;
             self.placed.clear();
             self.model.set_vec(Vec::new());
             self.content_h = 0.0;
@@ -224,26 +234,37 @@ impl LiveTextTracker {
 
         self.ensure_metrics(ui);
 
+        // Keep only a bounded trailing window of MAX_TRACKED_WORDS so multi-hour
+        // dictations stay strictly O(1) in both RAM and per-update layout CPU.
+        let new_offset = tokens.len().saturating_sub(MAX_TRACKED_WORDS);
+        if new_offset > self.window_offset {
+            let drop_n = (new_offset - self.window_offset).min(self.all_words.len());
+            self.all_words.drain(..drop_n);
+            self.window_offset = new_offset;
+        } else if new_offset < self.window_offset {
+            self.all_words.clear();
+            self.window_offset = new_offset;
+        }
+        let window_tokens = &tokens[self.window_offset..];
+
         // Preserve existing `born_at` timestamps for the matching word prefix so
         // settled words never flicker. All newly arrived words in this phrase set
         // share the same `born_at = now` so they fade in smoothly together as one set.
         let common = self
             .all_words
             .iter()
-            .zip(tokens.iter())
+            .zip(window_tokens.iter())
             .take_while(|((old, _), new)| old.as_str() == **new)
             .count();
         self.all_words.truncate(common);
-        for tok in &tokens[common..] {
+        for tok in &window_tokens[common..] {
             self.all_words.push(((*tok).to_string(), now));
         }
 
-        // Measure and greedily wrap words into lines.
-        let widths: Vec<f32> = (0..self.all_words.len())
-            .map(|i| {
-                let word = self.all_words[i].0.clone();
-                self.word_width(ui, &word)
-            })
+        // Measure and greedily wrap words into lines (read `&str` directly without cloning).
+        let widths: Vec<f32> = window_tokens
+            .iter()
+            .map(|tok| self.word_width(ui, tok))
             .collect();
 
         // Each line holds (word_indices, total_line_width).
@@ -405,7 +426,6 @@ struct RuntimeState {
     hiding: bool,
     show_generation: u64,
     last_placement: Option<WindowPlacement>,
-    wave_rgba: Vec<u8>,
     // --- Agent listening / working / speaking notch state --------------------
     agent_active: bool,
     agent_generation: u64,
@@ -413,7 +433,6 @@ struct RuntimeState {
     agent_sliver_phase: f32,
     agent_hover_since: Option<Instant>,
     agent_hover_fired: bool,
-    agent_sliver_rgba: Vec<u8>,
     agent_expand_timer: Timer,
     anim_timer: Timer,
     second_timer: Timer,
@@ -449,14 +468,12 @@ impl RuntimeState {
             hiding: false,
             show_generation: 0,
             last_placement: None,
-            wave_rgba: vec![0u8; (WAVE_IMG_W * WAVE_IMG_H * 4) as usize],
             agent_active: false,
             agent_generation: 0,
             agent_phase: AgentNotchPhase::Starting,
             agent_sliver_phase: 0.0,
             agent_hover_since: None,
             agent_hover_fired: false,
-            agent_sliver_rgba: vec![0u8; (AGENT_SLIVER_W * AGENT_SLIVER_H * 4) as usize],
             agent_expand_timer: Timer::default(),
             anim_timer: Timer::default(),
             second_timer: Timer::default(),
@@ -470,49 +487,33 @@ impl RuntimeState {
         self.amplitude = 0.0;
     }
 
-    fn build_wave_image(&mut self) -> Image {
+    fn build_wave_image(&self) -> Image {
         let (color, opacity) = if self.presentation.ready {
             ((0xe4, 0xe4, 0xdf), 1.0_f32)
         } else {
             ((0xa3, 0xa0, 0x9a), 0.35_f32)
         };
+        let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(WAVE_IMG_W, WAVE_IMG_H);
         render_waveform_rgba(
             &self.wave.bars,
             WAVE_RENDER_SCALE,
             color,
             opacity,
-            &mut self.wave_rgba,
+            buf.make_mut_bytes(),
         );
-        let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(WAVE_IMG_W, WAVE_IMG_H);
-        for (px, chunk) in buf.make_mut_slice().iter_mut().zip(self.wave_rgba.chunks_exact(4)) {
-            px.r = chunk[0];
-            px.g = chunk[1];
-            px.b = chunk[2];
-            px.a = chunk[3];
-        }
         Image::from_rgba8_premultiplied(buf)
     }
 
-    fn build_agent_sliver_image(&mut self) -> Image {
+    fn build_agent_sliver_image(&self) -> Image {
         let speaking = self.agent_phase == AgentNotchPhase::Speaking;
+        let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(AGENT_SLIVER_W, AGENT_SLIVER_H);
         render_agent_sliver_bar(
             AGENT_SLIVER_W,
             AGENT_SLIVER_H,
             self.agent_sliver_phase,
             speaking,
-            &mut self.agent_sliver_rgba,
+            buf.make_mut_bytes(),
         );
-        let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(AGENT_SLIVER_W, AGENT_SLIVER_H);
-        for (px, chunk) in buf
-            .make_mut_slice()
-            .iter_mut()
-            .zip(self.agent_sliver_rgba.chunks_exact(4))
-        {
-            px.r = chunk[0];
-            px.g = chunk[1];
-            px.b = chunk[2];
-            px.a = chunk[3];
-        }
         Image::from_rgba8_premultiplied(buf)
     }
 
@@ -596,13 +597,7 @@ fn decode_icon_image(b64: &str, width: u32, height: u32) -> Option<Image> {
         return None;
     }
     let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
-    let pixels = buffer.make_mut_slice();
-    for (px, chunk) in pixels.iter_mut().zip(bytes.chunks_exact(4)) {
-        px.r = chunk[0];
-        px.g = chunk[1];
-        px.b = chunk[2];
-        px.a = chunk[3];
-    }
+    buffer.make_mut_bytes().copy_from_slice(&bytes);
     Some(Image::from_rgba8_premultiplied(buffer))
 }
 
@@ -976,8 +971,13 @@ fn handle_host_message(
             st.agent_notch_autohide = agent_notch_autohide;
             st.strings = strings;
             ui.set_agent_autohide(agent_notch_autohide);
-            if st.window_visible && !st.agent_active {
-                sync_ui(ui, &mut st);
+            if st.window_visible {
+                if st.agent_active {
+                    ui.set_rtl(st.strings.rtl);
+                    ui.set_agent_label(SharedString::from(st.strings.agent_listening.as_str()));
+                } else {
+                    sync_ui(ui, &mut st);
+                }
             }
         }
         HostMessage::Show { placement, state } => {
@@ -1067,7 +1067,7 @@ fn handle_host_message(
                     st.model_load_started = None;
                     st.slow_model_load = false;
                 }
-                if st.window_visible {
+                if st.window_visible && !st.agent_active {
                     sync_ui(ui, &mut st);
                 }
             }
@@ -1075,6 +1075,9 @@ fn handle_host_message(
         }
         HostMessage::OfferFailed { kind, id } => {
             let mut st = state_rc.borrow_mut();
+            if st.agent_active {
+                return;
+            }
             let matches_current = matches!(
                 (kind, st.active_offer),
                 (OfferKind::Dictionary, Some(ActiveOffer::Dictionary(cur))) if cur == id
@@ -1118,9 +1121,15 @@ fn handle_host_message(
                 st.slow_load_timer.stop();
                 st.second_timer.stop();
                 st.hiding = false;
+                st.active_offer = None;
+                st.offer_busy = false;
+                st.offer_failed = false;
+                st.countdown_started = None;
+                st.countdown_total_ms = 0;
 
                 let is_new_agent = !st.agent_active || st.agent_generation != generation;
                 if is_new_agent {
+                    st.live_text.reset(ui, false);
                     st.agent_hover_since = None;
                     st.agent_hover_fired = false;
                     st.amplitude = 0.0;
@@ -1515,7 +1524,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ui = OverlayWindow::new()?;
     let state_rc = Rc::new(RefCell::new(RuntimeState::new()));
     {
-        let mut st = state_rc.borrow_mut();
+        let st = state_rc.borrow();
         let initial_wave = st.build_wave_image();
         ui.set_wave_image(initial_wave);
         ui.set_live_words(st.live_text.model_rc());

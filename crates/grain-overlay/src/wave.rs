@@ -6,7 +6,6 @@
 
 use std::f64::consts::PI;
 
-pub const MAX_BARS: usize = 48;
 const HISTORY: usize = 24;
 const HZ: f64 = 60.0;
 
@@ -36,13 +35,6 @@ pub fn audio_amplitude(levels: &[f32]) -> f32 {
     } else {
         0.0
     }
-}
-
-/// Visible total height of a bar with 2px round caps (`WAVE_BAR_WIDTH` at rest,
-/// growing smoothly up to `WAVE_MAX_HEIGHT`).
-pub fn bar_pixel_height(value: f64) -> f32 {
-    let clamped = value.clamp(0.0, 1.0) as f32;
-    WAVE_BAR_WIDTH + clamped * (WAVE_MAX_HEIGHT - WAVE_BAR_WIDTH)
 }
 
 /// Center X coordinate of bar `index` inside the `WAVE_WIDTH` slot (exact 1:1

@@ -46,6 +46,9 @@ struct WorkerHandle {
 static WORKER: OnceLock<Mutex<Option<WorkerHandle>>> = OnceLock::new();
 static NATIVE_AVAILABLE: AtomicBool = AtomicBool::new(false);
 static MISSING_LOGGED: AtomicBool = AtomicBool::new(false);
+/// True only while the dictation waveform is actively listening so audio
+/// callbacks never serialize or wake the worker during Agent/idle/offer states.
+static ACCEPT_MIC_LEVELS: AtomicBool = AtomicBool::new(false);
 
 fn worker_slot() -> &'static Mutex<Option<WorkerHandle>> {
     WORKER.get_or_init(|| Mutex::new(None))
@@ -261,7 +264,7 @@ fn handle_action(app: &AppHandle, action: OverlayAction) {
 }
 
 fn ensure_running_and_send(app: &AppHandle, msg: HostMessage) -> bool {
-    let mut guard = worker_slot().lock().unwrap();
+    let mut guard = worker_slot().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mut w) = *guard {
         if w.child.try_wait().ok().flatten().is_some() {
             *guard = None;
@@ -279,7 +282,7 @@ fn ensure_running_and_send(app: &AppHandle, msg: HostMessage) -> bool {
 }
 
 fn send_if_running(msg: HostMessage) {
-    let guard = worker_slot().lock().unwrap();
+    let guard = worker_slot().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref w) = *guard {
         let _ = w.tx.try_send(msg);
     }
@@ -338,7 +341,7 @@ pub fn init(app: &AppHandle) {
     if s.overlay_style == OverlayStyle::None && !s.agent_enabled {
         return;
     }
-    let mut guard = worker_slot().lock().unwrap();
+    let mut guard = worker_slot().lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
         *guard = spawn_worker(app);
     }
@@ -357,6 +360,15 @@ pub fn sync_config(app: &AppHandle) {
     send_if_running(build_configure_message(app));
 }
 
+fn accepts_mic_levels(p: &OverlayPresentation) -> bool {
+    p.visible
+        && !p.working
+        && matches!(p.state.as_str(), "recording" | "streaming")
+        && p.dictionary.is_none()
+        && p.clipboard_offer.is_none()
+        && p.notice.is_none()
+}
+
 /// Show the overlay with the latest Grain presentation and computed window bounds.
 pub fn show(app: &AppHandle, state: &str, placement: Option<WindowPlacement>) {
     if !is_active() {
@@ -370,6 +382,7 @@ pub fn show(app: &AppHandle, state: &str, placement: Option<WindowPlacement>) {
     if presentation.state.is_empty() || matches!(state, "recording" | "streaming" | "transcribing" | "processing" | "dictionary" | "copy") {
         presentation.state = state.to_string();
     }
+    ACCEPT_MIC_LEVELS.store(accepts_mic_levels(&presentation), Ordering::Relaxed);
     let payload = to_payload(&presentation, icon_b64.as_deref(), true);
     let _ = ensure_running_and_send(
         app,
@@ -389,6 +402,7 @@ pub fn publish(
     if !is_active() {
         return;
     }
+    ACCEPT_MIC_LEVELS.store(accepts_mic_levels(presentation), Ordering::Relaxed);
     let payload = to_payload(presentation, icon_rgba_b64, icon_update);
     send_if_running(HostMessage::Update {
         state: payload,
@@ -404,6 +418,7 @@ pub fn show_notice(app: &AppHandle, notice: &Notice, state: &str, placement: Opt
     if settings::get_settings(app).overlay_style == OverlayStyle::None {
         return;
     }
+    ACCEPT_MIC_LEVELS.store(false, Ordering::Relaxed);
     let settings = settings::get_settings(app);
     let tray_strings = crate::tray_i18n::get_tray_translations(Some(settings.app_language));
     let label = notice.code.tray_title(&tray_strings).to_string();
@@ -455,9 +470,10 @@ pub fn update_placement(placement: WindowPlacement) {
     send_if_running(HostMessage::SetPlacement { placement });
 }
 
-/// Forward mic amplitude (single RMS float, non-blocking).
+/// Forward mic amplitude (single RMS float, non-blocking) only while the
+/// dictation waveform is actively listening.
 pub fn emit_levels(levels: &[f32]) {
-    if !is_active() {
+    if !ACCEPT_MIC_LEVELS.load(Ordering::Relaxed) || !is_active() {
         return;
     }
     let amplitude = audio_amplitude(levels);
@@ -469,14 +485,10 @@ pub fn emit_levels(levels: &[f32]) {
 pub fn agent_notch_placement(app: &AppHandle) -> Option<WindowPlacement> {
     let monitor = app.primary_monitor().ok().flatten()?;
     let scale = monitor.scale_factor();
-    #[cfg(windows)]
-    let text_scale = crate::agent::windows_notch_text_scale();
-    #[cfg(not(windows))]
-    let text_scale = 1.0_f64;
-
     let area = monitor.work_area();
     #[cfg(windows)]
     {
+        let text_scale = crate::agent::windows_notch_text_scale();
         let zoom = scale * text_scale;
         let width = (300.0 * zoom).round().max(1.0) as u32;
         let height = (24.0 * zoom).round().max(1.0) as u32;
@@ -514,6 +526,7 @@ pub fn agent_notch_show(app: &AppHandle, phase: AgentNotchPhase, generation: u64
     if !is_active() {
         return false;
     }
+    ACCEPT_MIC_LEVELS.store(false, Ordering::Relaxed);
     let placement = if with_placement {
         agent_notch_placement(app)
     } else {
@@ -539,6 +552,7 @@ pub fn agent_notch_hide(immediate: bool) {
 
 /// Hide the overlay with its smooth exit animation (worker stays resident at ~1 MB).
 pub fn hide() {
+    ACCEPT_MIC_LEVELS.store(false, Ordering::Relaxed);
     if !is_active() {
         return;
     }
@@ -547,7 +561,8 @@ pub fn hide() {
 
 /// Cleanly terminate the overlay worker (used on app exit or when OverlayStyle::None).
 pub fn shutdown() {
-    let mut guard = worker_slot().lock().unwrap();
+    ACCEPT_MIC_LEVELS.store(false, Ordering::Relaxed);
+    let mut guard = worker_slot().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(mut w) = guard.take() {
         let _ = w.tx.try_send(HostMessage::Shutdown);
         drop(w.tx);

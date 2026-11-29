@@ -874,7 +874,7 @@ pub fn change_overlay_style_setting(
         value.clipboard_offer = None;
         drop(value);
         crate::overlay::hide_recording_overlay(&app);
-        crate::grain_slint_overlay::shutdown();
+        crate::grain_slint_overlay::sync_config(&app);
     } else {
         crate::grain_slint_overlay::init(&app);
         crate::grain_slint_overlay::sync_config(&app);
@@ -905,9 +905,6 @@ pub fn emit_public_levels(app: &AppHandle, levels: &[f32]) {
     }
     LAST_PUBLIC_LEVEL.store(now, Ordering::Relaxed);
     if crate::agent::blocks_dictation(app) {
-        if crate::grain_slint_overlay::is_active() {
-            crate::grain_slint_overlay::emit_levels(levels);
-        }
         let _ = app.emit_to(crate::agent::PANEL_LABEL, "mic-level", levels);
     }
     crate::bridge::emit(

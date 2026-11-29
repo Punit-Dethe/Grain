@@ -63,15 +63,9 @@ pub struct OverlayStrings {
     pub dictionary_accept: String,
     pub dictionary_dismiss: String,
     pub dictionary_error: String,
-    #[serde(default = "default_agent_starting")]
-    pub agent_starting: String,
     #[serde(default = "default_agent_listening")]
     pub agent_listening: String,
     pub rtl: bool,
-}
-
-fn default_agent_starting() -> String {
-    "Starting…".into()
 }
 
 fn default_agent_listening() -> String {
@@ -92,7 +86,6 @@ impl Default for OverlayStrings {
             dictionary_accept: "Add to dictionary".into(),
             dictionary_dismiss: "Don’t save".into(),
             dictionary_error: "Couldn’t save this word".into(),
-            agent_starting: default_agent_starting(),
             agent_listening: default_agent_listening(),
             rtl: false,
         }

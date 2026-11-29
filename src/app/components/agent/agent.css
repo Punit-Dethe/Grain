@@ -219,7 +219,6 @@ html[data-window="agent-panel"] body {
   transition:
     width var(--notch-close) cubic-bezier(0.4, 0, 0.2, 1),
     height var(--notch-close) cubic-bezier(0.4, 0, 0.2, 1),
-    opacity var(--notch-close) ease-out,
     box-shadow var(--notch-close) ease,
     border-radius var(--notch-close) cubic-bezier(0.4, 0, 0.2, 1),
     background-color var(--notch-close) ease;

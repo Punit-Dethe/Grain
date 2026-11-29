@@ -214,7 +214,11 @@ impl EventLoopProxy for WinEventLoopProxy {
         &self,
         event: Box<dyn FnOnce() + Send>,
     ) -> Result<(), slint::EventLoopError> {
-        self.queue.tasks.lock().unwrap().push_back(event);
+        self.queue
+            .tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(event);
         self.queue.wake();
         Ok(())
     }
@@ -325,6 +329,11 @@ impl LayeredWindowAdapter {
         if (self.scale_factor.get() - s).abs() > 0.001 || self.ssaa.get() != next_ssaa {
             self.scale_factor.set(s);
             self.ssaa.set(next_ssaa);
+            if next_ssaa == 1 {
+                let mut ss = self.ssaa_buf.borrow_mut();
+                ss.clear();
+                ss.shrink_to_fit();
+            }
             self.sync_slint_geometry();
             self.needs_redraw.set(true);
         }
@@ -358,8 +367,6 @@ impl LayeredWindowAdapter {
 
         let (w, h) = (surface.width, surface.height);
         let pixels = surface.pixels_mut();
-        self.renderer
-            .set_repaint_buffer_type(RepaintBufferType::NewBuffer);
 
         if self.ssaa.get() == 2 {
             let sw = (w * 2) as usize;
@@ -682,7 +689,12 @@ impl Platform for WinLayeredPlatform {
         loop {
             // 1. Drain cross-thread closures posted via invoke_from_event_loop.
             loop {
-                let task = self.queue.tasks.lock().unwrap().pop_front();
+                let task = self
+                    .queue
+                    .tasks
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .pop_front();
                 match task {
                     Some(f) => f(),
                     None => break,
@@ -725,7 +737,13 @@ impl Platform for WinLayeredPlatform {
             }
 
             // If a message handler queued work or triggered a redraw, loop right away.
-            if !self.queue.tasks.lock().unwrap().is_empty() {
+            if !self
+                .queue
+                .tasks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty()
+            {
                 continue;
             }
 
