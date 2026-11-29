@@ -16,6 +16,7 @@ Start with [`../AGENT.md`](../AGENT.md) (the loop) and `tether status`.
 | [DICTATION-CONVERGENCE.md](DICTATION-CONVERGENCE.md) | dictation flow or the model catalogue                             |
 | [AGENT-TEXT-CONTEXT.md](AGENT-TEXT-CONTEXT.md)       | settings that touch text context                                  |
 | [DEFERRED-PORTS.md](DEFERRED-PORTS.md)               | the queue of reviewed Handy fixes not ported yet (`[port_audit]`) |
+| [AUDIT-LOST-HUNKS.md](AUDIT-LOST-HUNKS.md)           | Handy edits the old rerere cache swallowed in 2026-09/10 syncs    |
 
 Install tether once:
 
