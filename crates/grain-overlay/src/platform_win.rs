@@ -230,12 +230,61 @@ struct LayeredWindowAdapter {
     pos: Cell<PhysicalPosition>,
     visible: Cell<bool>,
     scale_factor: Cell<f32>,
+    /// Internal supersampling multiplier (2 on 100%-150% DPI screens for crisp
+    /// Chromium-grade anti-aliased rounded borders, circles, and icons).
+    ssaa: Cell<u32>,
     tracking_mouse: Cell<bool>,
     surface: RefCell<Option<DibSurface>>,
+    ssaa_buf: RefCell<Vec<BgraPixel>>,
 }
 
 thread_local! {
     static ACTIVE_ADAPTER: RefCell<Option<Rc<LayeredWindowAdapter>>> = const { RefCell::new(None) };
+}
+
+fn ssaa_for_scale(scale: f32) -> u32 {
+    if scale < 1.75 {
+        2
+    } else {
+        1
+    }
+}
+
+/// Box-filter 2x2 premultiplied BGRA supersampled buffer down to 1x output DIB.
+fn downsample_2x(src: &[BgraPixel], src_w: usize, dst: &mut [BgraPixel], dst_w: usize, dst_h: usize) {
+    for y in 0..dst_h {
+        let r0 = (y * 2) * src_w;
+        let r1 = r0 + src_w;
+        let out_row = y * dst_w;
+        for x in 0..dst_w {
+            let sx = x * 2;
+            let p00 = src[r0 + sx].0;
+            let p10 = src[r0 + sx + 1].0;
+            let p01 = src[r1 + sx].0;
+            let p11 = src[r1 + sx + 1].0;
+            if (p00 | p10 | p01 | p11) == 0 {
+                dst[out_row + x] = BgraPixel(0);
+                continue;
+            }
+            let a = (((p00 >> 24) + (p10 >> 24) + (p01 >> 24) + (p11 >> 24) + 2) >> 2) & 0xff;
+            let r = ((((p00 >> 16) & 0xff)
+                + ((p10 >> 16) & 0xff)
+                + ((p01 >> 16) & 0xff)
+                + ((p11 >> 16) & 0xff)
+                + 2)
+                >> 2)
+                & 0xff;
+            let g = ((((p00 >> 8) & 0xff)
+                + ((p10 >> 8) & 0xff)
+                + ((p01 >> 8) & 0xff)
+                + ((p11 >> 8) & 0xff)
+                + 2)
+                >> 2)
+                & 0xff;
+            let b = (((p00 & 0xff) + (p10 & 0xff) + (p01 & 0xff) + (p11 & 0xff) + 2) >> 2) & 0xff;
+            dst[out_row + x] = BgraPixel((a << 24) | (r << 16) | (g << 8) | b);
+        }
+    }
 }
 
 impl LayeredWindowAdapter {
@@ -249,25 +298,35 @@ impl LayeredWindowAdapter {
             pos: Cell::new(PhysicalPosition::new(0, 0)),
             visible: Cell::new(false),
             scale_factor: Cell::new(1.0),
+            ssaa: Cell::new(2),
             tracking_mouse: Cell::new(false),
             surface: RefCell::new(None),
+            ssaa_buf: RefCell::new(Vec::new()),
         });
-        adapter.window.dispatch_event(WindowEvent::Resized {
-            size: slint::LogicalSize::new(266.0, 50.0),
-        });
+        adapter.sync_slint_geometry();
         adapter
+    }
+
+    fn effective_scale(&self) -> f32 {
+        self.scale_factor.get() * self.ssaa.get() as f32
+    }
+
+    fn sync_slint_geometry(&self) {
+        let eff = self.effective_scale();
+        let logical = WindowSize::Physical(self.size.get()).to_logical(self.scale_factor.get());
+        self.window
+            .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: eff });
+        self.window
+            .dispatch_event(WindowEvent::Resized { size: logical });
     }
 
     fn set_scale_factor(&self, scale: f32) {
         let s = scale.clamp(0.5, 4.0);
-        if (self.scale_factor.get() - s).abs() > 0.001 {
+        let next_ssaa = ssaa_for_scale(s);
+        if (self.scale_factor.get() - s).abs() > 0.001 || self.ssaa.get() != next_ssaa {
             self.scale_factor.set(s);
-            self.window
-                .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: s });
-            let phys = self.size.get();
-            self.window.dispatch_event(WindowEvent::Resized {
-                size: WindowSize::Physical(phys).to_logical(s),
-            });
+            self.ssaa.set(next_ssaa);
+            self.sync_slint_geometry();
             self.needs_redraw.set(true);
         }
     }
@@ -298,15 +357,27 @@ impl LayeredWindowAdapter {
             return;
         }
 
-        // Clear to fully transparent premultiplied black before rendering so
-        // rounded corners, fade masks, and hover animations composite cleanly.
         let (w, h) = (surface.width, surface.height);
-        let stride = w as usize;
         let pixels = surface.pixels_mut();
-        pixels.fill(BgraPixel(0));
         self.renderer
             .set_repaint_buffer_type(RepaintBufferType::NewBuffer);
-        self.renderer.render(pixels, stride);
+
+        if self.ssaa.get() == 2 {
+            let sw = (w * 2) as usize;
+            let sh = (h * 2) as usize;
+            let mut ss = self.ssaa_buf.borrow_mut();
+            let needed = sw * sh;
+            if ss.len() != needed {
+                ss.resize(needed, BgraPixel(0));
+            } else {
+                ss.fill(BgraPixel(0));
+            }
+            self.renderer.render(&mut ss, sw);
+            downsample_2x(&ss, sw, pixels, w as usize, h as usize);
+        } else {
+            pixels.fill(BgraPixel(0));
+            self.renderer.render(pixels, w as usize);
+        }
 
         let pos = self.pos.get();
         let dst_pt = POINT { x: pos.x, y: pos.y };
@@ -356,16 +427,16 @@ impl WindowAdapter for LayeredWindowAdapter {
     }
 
     fn size(&self) -> PhysicalSize {
-        self.size.get()
+        let s = self.size.get();
+        let m = self.ssaa.get();
+        PhysicalSize::new(s.width * m, s.height * m)
     }
 
     fn set_size(&self, size: WindowSize) {
         let sf = self.scale_factor.get();
         let phys = size.to_physical(sf);
         self.size.set(phys);
-        let logical = size.to_logical(sf);
-        self.window
-            .dispatch_event(WindowEvent::Resized { size: logical });
+        self.sync_slint_geometry();
         self.needs_redraw.set(true);
     }
 
@@ -399,13 +470,7 @@ impl WindowAdapter for LayeredWindowAdapter {
         if visible {
             // Ensure the attached Slint component has the exact current scale &
             // logical size before painting the first frame.
-            let sf = self.scale_factor.get();
-            let phys = self.size.get();
-            self.window
-                .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: sf });
-            self.window.dispatch_event(WindowEvent::Resized {
-                size: WindowSize::Physical(phys).to_logical(sf),
-            });
+            self.sync_slint_geometry();
             // Paint the first frame BEFORE revealing the layered window so
             // there is zero blank flash on show.
             self.redraw_if_needed(true);
@@ -425,8 +490,10 @@ impl WindowAdapter for LayeredWindowAdapter {
             unsafe {
                 ShowWindow(self.hwnd, SW_HIDE);
             }
-            // Release pixel buffer while hidden to minimize idle RAM.
+            // Release pixel buffers while hidden to minimize idle RAM.
             *self.surface.borrow_mut() = None;
+            self.ssaa_buf.borrow_mut().clear();
+            self.ssaa_buf.borrow_mut().shrink_to_fit();
             self.tracking_mouse.set(false);
         }
         Ok(())

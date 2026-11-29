@@ -45,6 +45,75 @@ pub fn bar_pixel_height(value: f64) -> f32 {
     WAVE_BAR_WIDTH + clamped * (WAVE_MAX_HEIGHT - WAVE_BAR_WIDTH)
 }
 
+/// Center X coordinate of bar `index` inside the `WAVE_WIDTH` slot (exact 1:1
+/// match to `waveBarX` in `src/app/overlay/wave.ts`).
+pub fn bar_center_x(index: usize) -> f32 {
+    let pitch = WAVE_BAR_WIDTH + WAVE_BAR_GAP;
+    let used = BAR_COUNT as f32 * pitch - WAVE_BAR_GAP;
+    (WAVE_WIDTH - used) * 0.5 + index as f32 * pitch + WAVE_BAR_WIDTH * 0.5
+}
+
+/// Render the 13-bar waveform into a premultiplied RGBA8 pixel buffer using an
+/// exact analytical signed-distance-field (SDF) for rounded vertical capsules.
+///
+/// Gives mathematically uniform `1.7px` subpixel gaps, true semicircular round
+/// caps, and smooth anti-aliasing at any DPI — eliminating integer pixel
+/// snapping artifacts on 100% DPI displays.
+pub fn render_waveform_rgba(
+    bars: &[f64; BAR_COUNT],
+    scale: u32,
+    color_rgb: (u8, u8, u8),
+    opacity: f32,
+    out: &mut [u8],
+) {
+    let s = scale.max(1) as f32;
+    let w = (WAVE_WIDTH as u32) * scale.max(1);
+    let h = (WAVE_HEIGHT as u32) * scale.max(1);
+    debug_assert_eq!(out.len(), (w * h * 4) as usize);
+    out.fill(0);
+
+    let radius = (WAVE_BAR_WIDTH * 0.5) * s;
+    let cy = (WAVE_HEIGHT * 0.5) * s;
+    // Softness of 0.75 physical pixels gives crisp, Chromium-like AA edges.
+    let aa = 0.75_f32;
+    let max_half = ((WAVE_MAX_HEIGHT - WAVE_BAR_WIDTH) * 0.5) * s;
+    let (cr, cg, cb) = (color_rgb.0 as f32, color_rgb.1 as f32, color_rgb.2 as f32);
+    let op = opacity.clamp(0.0, 1.0);
+
+    for (i, &val) in bars.iter().enumerate() {
+        let cx = bar_center_x(i) * s;
+        let half_seg = (val.clamp(0.0, 1.0) as f32) * max_half;
+
+        let x0 = ((cx - radius - aa - 1.0).floor().max(0.0) as u32).min(w);
+        let x1 = ((cx + radius + aa + 1.0).ceil().max(0.0) as u32).min(w);
+        let y0 = ((cy - half_seg - radius - aa - 1.0).floor().max(0.0) as u32).min(h);
+        let y1 = ((cy + half_seg + radius + aa + 1.0).ceil().max(0.0) as u32).min(h);
+
+        for py in y0..y1 {
+            let dy = ((py as f32 + 0.5 - cy).abs() - half_seg).max(0.0);
+            let row = (py * w) as usize;
+            for px in x0..x1 {
+                let dx = (px as f32 + 0.5 - cx).abs();
+                let dist = (dx * dx + dy * dy).sqrt() - radius;
+                let cov = ((0.5 - dist / aa).clamp(0.0, 1.0)) * op;
+                if cov <= 0.0 {
+                    continue;
+                }
+                let off = (row + px as usize) * 4;
+                // Bars do not overlap horizontally, so max-blend is exact.
+                let new_a = (cov * 255.0).round().min(255.0) as u8;
+                if new_a > out[off + 3] {
+                    let premul = new_a as f32 / 255.0;
+                    out[off] = (cr * premul).round() as u8;
+                    out[off + 1] = (cg * premul).round() as u8;
+                    out[off + 2] = (cb * premul).round() as u8;
+                    out[off + 3] = new_a;
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct WaveField {
     pub bars: [f64; BAR_COUNT],

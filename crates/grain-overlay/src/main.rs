@@ -18,17 +18,20 @@ use grain_overlay::protocol::{
     HostMessage, OfferKind, OverlayAction, OverlayEdge, OverlayStatePayload, OverlayStrings,
     WindowPlacement,
 };
-use grain_overlay::wave::{bar_pixel_height, WaveField, BAR_COUNT};
+use grain_overlay::wave::{render_waveform_rgba, WaveField, WAVE_HEIGHT, WAVE_WIDTH};
 use slint::{
-    ComponentHandle, Image, LogicalPosition, LogicalSize, Model, ModelRc, PhysicalPosition,
-    PhysicalSize, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel,
-    WindowPosition, WindowSize,
+    ComponentHandle, Image, LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize,
+    Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, WindowPosition, WindowSize,
 };
 
 slint::include_modules!();
 
 /// Duration to wait for the exit fade before unmapping the native OS window.
 const HIDE_ANIM_MS: u64 = 240;
+/// 2x supersampled analytical SDF rasterization scale for the 51x26 waveform.
+const WAVE_RENDER_SCALE: u32 = 2;
+const WAVE_IMG_W: u32 = (WAVE_WIDTH as u32) * WAVE_RENDER_SCALE;
+const WAVE_IMG_H: u32 = (WAVE_HEIGHT as u32) * WAVE_RENDER_SCALE;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ActiveOffer {
@@ -61,7 +64,7 @@ struct RuntimeState {
     hiding: bool,
     show_generation: u64,
     last_placement: Option<WindowPlacement>,
-    wave_model: Rc<VecModel<f32>>,
+    wave_rgba: Vec<u8>,
     anim_timer: Timer,
     second_timer: Timer,
     hide_timer: Timer,
@@ -70,7 +73,6 @@ struct RuntimeState {
 
 impl RuntimeState {
     fn new() -> Self {
-        let wave_model = Rc::new(VecModel::from(vec![2.0_f32; BAR_COUNT]));
         Self {
             edge: OverlayEdge::Bottom,
             hide_compact_close: false,
@@ -96,7 +98,7 @@ impl RuntimeState {
             hiding: false,
             show_generation: 0,
             last_placement: None,
-            wave_model,
+            wave_rgba: vec![0u8; (WAVE_IMG_W * WAVE_IMG_H * 4) as usize],
             anim_timer: Timer::default(),
             second_timer: Timer::default(),
             hide_timer: Timer::default(),
@@ -107,9 +109,29 @@ impl RuntimeState {
     fn reset_wave(&mut self) {
         self.wave.reset();
         self.amplitude = 0.0;
-        for i in 0..BAR_COUNT {
-            self.wave_model.set_row_data(i, 2.0);
+    }
+
+    fn build_wave_image(&mut self) -> Image {
+        let (color, opacity) = if self.presentation.ready {
+            ((0xe4, 0xe4, 0xdf), 1.0_f32)
+        } else {
+            ((0xa3, 0xa0, 0x9a), 0.35_f32)
+        };
+        render_waveform_rgba(
+            &self.wave.bars,
+            WAVE_RENDER_SCALE,
+            color,
+            opacity,
+            &mut self.wave_rgba,
+        );
+        let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(WAVE_IMG_W, WAVE_IMG_H);
+        for (px, chunk) in buf.make_mut_slice().iter_mut().zip(self.wave_rgba.chunks_exact(4)) {
+            px.r = chunk[0];
+            px.g = chunk[1];
+            px.b = chunk[2];
+            px.a = chunk[3];
         }
+        Image::from_rgba8_premultiplied(buf)
     }
 
     fn needs_anim_timer(&self) -> bool {
@@ -387,6 +409,10 @@ fn sync_ui(ui: &OverlayWindow, st: &mut RuntimeState) {
         st.elapsed_secs / 60,
         st.elapsed_secs % 60
     )));
+    if !busy {
+        let img = st.build_wave_image();
+        ui.set_wave_image(img);
+    }
     ui.set_shown(!st.hiding);
 }
 
@@ -437,10 +463,8 @@ fn update_timers(ui_weak: &slint::Weak<OverlayWindow>, state_rc: &Rc<RefCell<Run
                             0.0
                         };
                         st.wave.advance(dt, amp);
-                        for i in 0..BAR_COUNT {
-                            let h = bar_pixel_height(st.wave.bars[i]);
-                            st.wave_model.set_row_data(i, h);
-                        }
+                        let img = st.build_wave_image();
+                        ui.set_wave_image(img);
                         if st.presentation.ready {
                             st.pulse_phase = (st.pulse_phase + dt as f32 / 1.9) % 1.0;
                             ui.set_pulse_phase(st.pulse_phase);
@@ -897,7 +921,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let ui = OverlayWindow::new()?;
     let state_rc = Rc::new(RefCell::new(RuntimeState::new()));
-    ui.set_wave_bars(ModelRc::from(state_rc.borrow().wave_model.clone()));
+    let initial_wave = state_rc.borrow_mut().build_wave_image();
+    ui.set_wave_image(initial_wave);
 
     // Wire user interaction callbacks back to host over stdout.
     {
@@ -1030,4 +1055,212 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     slint::run_event_loop_until_quit()?;
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod visual_tests {
+    use super::*;
+    use slint::platform::software_renderer::{
+        MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType, TargetPixel,
+    };
+    use slint::platform::{Platform, PlatformError, WindowAdapter, WindowEvent};
+
+    #[repr(transparent)]
+    #[derive(Copy, Clone, Default)]
+    struct TestPx(u32);
+    impl From<TestPx> for PremultipliedRgbaColor {
+        fn from(p: TestPx) -> Self {
+            Self {
+                alpha: (p.0 >> 24) as u8,
+                red: (p.0 >> 16) as u8,
+                green: (p.0 >> 8) as u8,
+                blue: p.0 as u8,
+            }
+        }
+    }
+    impl From<PremultipliedRgbaColor> for TestPx {
+        fn from(c: PremultipliedRgbaColor) -> Self {
+            Self(
+                ((c.alpha as u32) << 24)
+                    | ((c.red as u32) << 16)
+                    | ((c.green as u32) << 8)
+                    | (c.blue as u32),
+            )
+        }
+    }
+    impl TargetPixel for TestPx {
+        fn blend(&mut self, color: PremultipliedRgbaColor) {
+            let mut x = PremultipliedRgbaColor::from(*self);
+            x.blend(color);
+            *self = x.into();
+        }
+        fn from_rgb(r: u8, g: u8, b: u8) -> Self {
+            Self(0xff00_0000 | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32))
+        }
+        fn background() -> Self {
+            Self(0)
+        }
+    }
+
+    struct HeadlessPlatform {
+        win: Rc<MinimalSoftwareWindow>,
+        start: Instant,
+    }
+    impl Platform for HeadlessPlatform {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+            Ok(self.win.clone())
+        }
+        fn duration_since_start(&self) -> Duration {
+            self.start.elapsed()
+        }
+    }
+
+    fn downsample(src: &[TestPx], sw: usize, dw: usize, dh: usize) -> Vec<TestPx> {
+        let mut out = vec![TestPx(0); dw * dh];
+        for y in 0..dh {
+            let r0 = (y * 2) * sw;
+            let r1 = r0 + sw;
+            for x in 0..dw {
+                let sx = x * 2;
+                let (p00, p10, p01, p11) = (src[r0 + sx].0, src[r0 + sx + 1].0, src[r1 + sx].0, src[r1 + sx + 1].0);
+                let a = (((p00 >> 24) + (p10 >> 24) + (p01 >> 24) + (p11 >> 24) + 2) >> 2) & 0xff;
+                let r = ((((p00 >> 16) & 0xff) + ((p10 >> 16) & 0xff) + ((p01 >> 16) & 0xff) + ((p11 >> 16) & 0xff) + 2) >> 2) & 0xff;
+                let g = ((((p00 >> 8) & 0xff) + ((p10 >> 8) & 0xff) + ((p01 >> 8) & 0xff) + ((p11 >> 8) & 0xff) + 2) >> 2) & 0xff;
+                let b = (((p00 & 0xff) + (p10 & 0xff) + (p01 & 0xff) + (p11 & 0xff) + 2) >> 2) & 0xff;
+                out[y * dw + x] = TestPx((a << 24) | (r << 16) | (g << 8) | b);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn renders_all_five_overlay_states_at_correct_bounds() {
+        let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(HeadlessPlatform {
+            win: win.clone(),
+            start: Instant::now(),
+        }))
+        .unwrap();
+
+        let ui = OverlayWindow::new().unwrap();
+        let mut st = RuntimeState::new();
+        for _ in 0..25 {
+            st.wave.advance(1.0 / 60.0, 0.72);
+        }
+
+        let snap_dir = std::env::var("GRAIN_SNAP_DIR").ok();
+
+        let render_case = |name: &str, w: u32, h: u32, ui: &OverlayWindow, st: &mut RuntimeState| -> Vec<TestPx> {
+            win.set_size(PhysicalSize::new(w * 2, h * 2));
+            win.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
+            win.dispatch_event(WindowEvent::Resized {
+                size: LogicalSize::new(w as f32, h as f32),
+            });
+            sync_ui(ui, st);
+            // Advance past transition duration (500ms) so animations settle.
+            std::thread::sleep(Duration::from_millis(520));
+            slint::platform::update_timers_and_animations();
+            win.request_redraw();
+            let sw = (w * 2) as usize;
+            let sh = (h * 2) as usize;
+            let mut buf = vec![TestPx(0); sw * sh];
+            win.draw_if_needed(|r| {
+                r.render(&mut buf, sw);
+            });
+            let out = downsample(&buf, sw, w as usize, h as usize);
+            if let Some(ref dir) = snap_dir {
+                let mut ppm = format!("P6\n{} {}\n255\n", w, h).into_bytes();
+                for p in &out {
+                    let a = (p.0 >> 24) as u8;
+                    let r = ((p.0 >> 16) & 0xff) as u8;
+                    let g = ((p.0 >> 8) & 0xff) as u8;
+                    let b = (p.0 & 0xff) as u8;
+                    let inv = 255u16.saturating_sub(a as u16);
+                    ppm.push((r as u16 + (120 * inv) / 255).min(255) as u8);
+                    ppm.push((g as u16 + (120 * inv) / 255).min(255) as u8);
+                    ppm.push((b as u16 + (120 * inv) / 255).min(255) as u8);
+                }
+                let _ = std::fs::write(format!("{dir}\\{name}.ppm"), ppm);
+            }
+            out
+        };
+
+        // 1. Compact dictation pill (266x50)
+        st.presentation = OverlayStatePayload {
+            visible: true,
+            state: "recording".into(),
+            ready: true,
+            session_id: 1,
+            app_icon_enabled: true,
+            ..Default::default()
+        };
+        let compact = render_case("1_compact", 266, 50, &ui, &mut st);
+        assert_eq!(compact[0].0 >> 24, 0, "compact corner must be transparent");
+        assert!(compact.iter().filter(|p| (p.0 >> 24) > 200).count() > 4000);
+
+        // 2. Live preview expanded (400x120) — must occupy BOTH upper text region AND bottom control row!
+        st.presentation = OverlayStatePayload {
+            visible: true,
+            state: "streaming".into(),
+            ready: true,
+            session_id: 2,
+            app_icon_enabled: true,
+            committed: "Hello, my name is Punit and this is".into(),
+            tentative: "live preview in Slint".into(),
+            ..Default::default()
+        };
+        let live = render_case("2_live_preview", 400, 120, &ui, &mut st);
+        assert_eq!(live[0].0 >> 24, 0, "live top-left corner must be transparent");
+        let bottom_row_opaque = live[400 * 100..400 * 118].iter().filter(|p| (p.0 >> 24) > 200).count();
+        let text_area_bright = live[400 * 35..400 * 75]
+            .iter()
+            .filter(|p| ((p.0 >> 16) & 0xff) > 150)
+            .count();
+        assert!(bottom_row_opaque > 2000, "live control row must sit at bottom edge: {bottom_row_opaque}");
+        assert!(text_area_bright > 100, "live preview text must be visible above control row: {text_area_bright}");
+
+        // 3. Dictionary offer (400x176) — buttons must sit in lower half!
+        st.presentation = OverlayStatePayload {
+            visible: true,
+            state: "dictionary".into(),
+            dictionary: Some(grain_overlay::protocol::DictionaryOfferPayload {
+                id: 1,
+                original: "Puneet".into(),
+                corrected: "Punit".into(),
+                remaining_ms: Some(10_000),
+            }),
+            ..Default::default()
+        };
+        let dict = render_case("3_dictionary", 400, 176, &ui, &mut st);
+        let dict_bottom_white = dict[400 * 120..400 * 165]
+            .iter()
+            .filter(|p| ((p.0 >> 16) & 0xff) > 200)
+            .count();
+        assert!(dict_bottom_white > 1000, "dictionary primary Accept button must be visible: {dict_bottom_white}");
+
+        // 4. Copy to clipboard offer (400x176) — buttons must sit in lower half!
+        st.presentation = OverlayStatePayload {
+            visible: true,
+            state: "copy".into(),
+            clipboard_offer: Some(grain_overlay::protocol::ClipboardOfferPayload {
+                id: 2,
+                remaining_ms: 10_000,
+            }),
+            ..Default::default()
+        };
+        let copy = render_case("4_clipboard", 400, 176, &ui, &mut st);
+        let copy_bottom_white = copy[400 * 120..400 * 165]
+            .iter()
+            .filter(|p| ((p.0 >> 16) & 0xff) > 200)
+            .count();
+        assert!(copy_bottom_white > 1000, "clipboard primary Copy button must be visible: {copy_bottom_white}");
+
+        // 5. Working pill (266x50)
+        st.presentation = OverlayStatePayload {
+            visible: true,
+            state: "transcribing".into(),
+            ..Default::default()
+        };
+        let _working = render_case("5_working", 266, 50, &ui, &mut st);
+    }
 }

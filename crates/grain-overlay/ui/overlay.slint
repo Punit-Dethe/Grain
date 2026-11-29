@@ -22,7 +22,7 @@ component CancelButton inherits Rectangle {
         viewbox-width: 16;
         viewbox-height: 16;
         stroke: ta.has-hover ? #fbfbfb : #a3a09a;
-        stroke-width: 1.8px;
+        stroke-width: 1.5px;
         stroke-line-cap: round;
         commands: "M 4 4 L 12 12 M 12 4 L 4 12";
         animate stroke { duration: 150ms; easing: ease; }
@@ -40,8 +40,8 @@ component OfferButton inherits Rectangle {
     in property <bool> disabled: false;
     callback clicked();
 
-    height: 34px;
-    width: max(84px, txt.preferred-width + 28px);
+    height: 36px;
+    width: max(92px, txt.preferred-width + 28px);
     border-radius: 8px;
     border-width: 1px;
     border-color: primary ? #f4f4f2 : #424242;
@@ -103,31 +103,28 @@ component Spinner inherits Rectangle {
 }
 
 component Waveform inherits Rectangle {
-    in property <bool> ready: false;
-    // 13 smoothed bar heights in logical pixels (2px..23.6px) updated at 60 Hz from Rust WaveField.
-    in property <[length]> bars: [2px, 2px, 2px, 2px, 2px, 2px, 2px, 2px, 2px, 2px, 2px, 2px, 2px];
+    in property <image> wave-image;
 
     width: 51px;
     height: 26px;
     background: transparent;
 
-    for h[idx] in bars: Rectangle {
-        // 13 bars * 3.7px pitch - 1.7px gap = 46.4px -> centered in 51px => 2.3px left margin
-        x: 2.3px + idx * 3.7px;
-        y: (parent.height - h) / 2;
-        width: 2px;
-        height: h;
-        border-radius: 1px;
-        background: root.ready ? #e4e4df : #a3a09a;
-        opacity: root.ready ? 1.0 : 0.35;
+    Image {
+        width: 51px;
+        height: 26px;
+        source: root.wave-image;
+        image-fit: fill;
     }
 }
 
 export component OverlayWindow inherits Window {
     // Window chrome: frameless, always on top, fully transparent canvas.
+    // IMPORTANT: Use preferred-width/preferred-height (never fixed width/height)
+    // so WindowEvent::Resized dynamically updates root.width & root.height for
+    // compact (266x50), live preview (400x120), and confirmation cards (400x176).
     title: "Grain Overlay";
-    width: 266px;
-    height: 50px;
+    preferred-width: 266px;
+    preferred-height: 50px;
     no-frame: true;
     always-on-top: true;
     background: transparent;
@@ -157,7 +154,7 @@ export component OverlayWindow inherits Window {
     in property <bool> caret-on: true;
 
     // --- Animation drivers (ticked from Rust only while visible/active) ------
-    in property <[length]> wave-bars: [2px, 2px, 2px, 2px, 2px, 2px, 2px, 2px, 2px, 2px, 2px, 2px, 2px];
+    in property <image> wave-image;
     in property <float> spinner-phase: 0.0;
     in property <float> pulse-phase: 0.0;
 
@@ -205,10 +202,10 @@ export component OverlayWindow inherits Window {
     property <length> target-card-radius:
         (is-streaming && live-open) ? 16px : (working ? 18px : 20px);
 
-    property <length> live-text-max-h: max(0px, min(64px, root.height - 56px));
+    property <length> live-text-max-h: max(0px, min(74px, root.height - 44px));
     property <length> target-text-h:
         (is-streaming && live-open)
-            ? min(live-text-max-h, max(24px, live-measure.preferred-height + 12px))
+            ? min(live-text-max-h, max(34px, live-measure.preferred-height + 14px))
             : 0px;
 
     // Hidden measurement nodes (keep width/height animation targets decoupled from live box).
@@ -221,8 +218,8 @@ export component OverlayWindow inherits Window {
     live-measure := Text {
         visible: false;
         width: min(392px, max(120px, root.width - 2px)) - 28px;
-        text: root.live-text;
-        font-size: 14px;
+        text: root.show-caret ? (root.live-text + "▏") : root.live-text;
+        font-size: 15px;
         font-italic: true;
         wrap: word-wrap;
     }
@@ -285,26 +282,27 @@ export component OverlayWindow inherits Window {
             // Keep width fixed to the target expanded width so text does not jitter/reflow
             // while the card smoothly widens from pill -> live panel.
             live-txt := Text {
-                property <length> pad-top: root.anchor-top ? 0px : 12px;
-                property <length> pad-bottom: root.anchor-top ? 10px : 0px;
+                property <length> pad-top: root.anchor-top ? 2px : 12px;
+                property <length> pad-bottom: root.anchor-top ? 10px : 2px;
+                property <bool> overflowing: self.preferred-height > (parent.height - pad-top - pad-bottom + 2px);
                 x: 14px;
                 width: max(40px, min(392px, max(120px, root.width - 2px)) - 28px);
-                height: max(parent.height - pad-top - pad-bottom, self.preferred-height);
+                height: self.preferred-height;
                 // Bottom-pin when overflowing so the latest dictated words are always visible.
-                y: self.preferred-height > (parent.height - pad-top - pad-bottom)
+                y: self.overflowing
                     ? (parent.height - pad-bottom - self.preferred-height)
-                    : (root.anchor-top ? pad-top : (parent.height - self.preferred-height));
+                    : pad-top;
                 text: root.show-caret && root.caret-on ? (root.live-text + "▏") : root.live-text;
                 color: #fbfbfbe6;
-                font-size: 14px;
+                font-size: 15px;
                 font-italic: true;
                 wrap: word-wrap;
                 horizontal-alignment: root.rtl ? right : left;
-                vertical-alignment: root.anchor-top ? top : bottom;
+                vertical-alignment: top;
             }
 
-            // Soft top fade over older lines when live text overflows the caption box.
-            if live-txt.preferred-height > (parent.height - 12px): Rectangle {
+            // Soft top fade over older lines only when live text actually overflows.
+            if live-txt.overflowing: Rectangle {
                 x: 0px;
                 y: 0px;
                 width: parent.width;
@@ -374,14 +372,13 @@ export component OverlayWindow inherits Window {
                 }
             }
 
-            // Center slot: smooth 13-bar waveform (listening) OR status label (working).
+            // Center slot: analytical SDF 13-bar waveform (listening) OR status label (working).
             if !root.working: Waveform {
                 x: (root.is-streaming && root.live-open)
                     ? (parent.width - self.width) / 2
                     : (10px + (root.show-left-slot ? 30px : 0px));
                 y: (parent.height - self.height) / 2;
-                ready: root.ready;
-                bars: root.wave-bars;
+                wave-image: root.wave-image;
                 animate x { duration: 460ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
             }
 
