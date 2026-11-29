@@ -1,8 +1,8 @@
-adopted = ["src/app/components/icons/HandyTextLogo.tsx", "src/app/components/icons/ResetIcon.tsx", "src/app/components/settings/AlwaysOnMicrophone.tsx", "src/app/components/settings/AppendTrailingSpace.tsx", "src/app/components/settings/AudioFeedback.tsx", "src/app/components/settings/AutoSubmit.tsx", "src/app/components/settings/AutostartToggle.tsx", "src/app/components/settings/ClipboardHandling.tsx", "src/app/components/settings/ExperimentalToggle.tsx", "src/app/components/settings/HistoryLimit.tsx", "src/app/components/settings/LazyStreamClose.tsx", "src/app/components/settings/ModelUnloadTimeout.tsx", "src/app/components/settings/MuteWhileRecording.tsx", "src/app/components/settings/PasteMethod.tsx", "src/app/components/settings/RecordingRetentionPeriod.tsx", "src/app/components/settings/ShowTrayIcon.tsx", "src/app/components/settings/StartHidden.tsx", "src/app/components/settings/TranslateToEnglish.tsx", "src/app/components/settings/TypingTool.tsx", "src/app/components/settings/VolumeSlider.tsx", "src/app/components/settings/debug/KeyboardImplementationSelector.tsx", "src/app/components/settings/debug/LogLevelSelector.tsx", "src/app/components/ui/PathDisplay.tsx", "src/app/components/ui/ResetButton.tsx", "src/app/components/ui/TextDisplay.tsx", "src/app/hooks/useOsType.ts", "src/app/lib/utils/format.ts", "src/app/lib/utils/modelTranslation.ts", "src/app/lib/utils/rtl.ts", "src/app/utils/dateFormat.ts"]
+adopted = ["src/app/components/icons/ResetIcon.tsx", "src/app/components/settings/AlwaysOnMicrophone.tsx", "src/app/components/settings/AppendTrailingSpace.tsx", "src/app/components/settings/AutoSubmit.tsx", "src/app/components/settings/AutostartToggle.tsx", "src/app/components/settings/ClipboardHandling.tsx", "src/app/components/settings/ExperimentalToggle.tsx", "src/app/components/settings/HistoryLimit.tsx", "src/app/components/settings/LazyStreamClose.tsx", "src/app/components/settings/ModelUnloadTimeout.tsx", "src/app/components/settings/MuteWhileRecording.tsx", "src/app/components/settings/PasteMethod.tsx", "src/app/components/settings/RecordingRetentionPeriod.tsx", "src/app/components/settings/ShowTrayIcon.tsx", "src/app/components/settings/StartHidden.tsx", "src/app/components/settings/TranslateToEnglish.tsx", "src/app/components/settings/TypingTool.tsx", "src/app/components/settings/VolumeSlider.tsx", "src/app/components/settings/debug/LogLevelSelector.tsx", "src/app/hooks/useOsType.ts", "src/app/lib/utils/modelTranslation.ts", "src/app/lib/utils/rtl.ts", "src/app/utils/dateFormat.ts"]
 
 [files]
-"src-tauri/.gitignore" = 4
-"src-tauri/Cargo.toml" = 160
+"src-tauri/.gitignore" = 5
+"src-tauri/Cargo.toml" = 192
 "src-tauri/build.rs" = 12
 "src-tauri/capabilities/default.json" = 16
 "src-tauri/capabilities/desktop.json" = 2
@@ -35,12 +35,12 @@ adopted = ["src/app/components/icons/HandyTextLogo.tsx", "src/app/components/ico
 "src-tauri/src/handy/secure_input.rs" = 10
 "src-tauri/src/handy/shortcut/handler.rs" = 7
 "src-tauri/src/handy/shortcut/handy_keys.rs" = 10
-"src-tauri/src/handy/shortcut/mod.rs" = 446
+"src-tauri/src/handy/shortcut/mod.rs" = 443
 "src-tauri/src/handy/shortcut/tauri_impl.rs" = 9
 "src-tauri/src/handy/transcription_coordinator.rs" = 101
 "src-tauri/src/handy/tray.rs" = 653
 "src-tauri/src/handy/utils.rs" = 60
-"src-tauri/src/lib.rs" = 1339
+"src-tauri/src/lib.rs" = 1357
 "src-tauri/src/main.rs" = 4
 "src-tauri/tauri.conf.json" = 28
 
