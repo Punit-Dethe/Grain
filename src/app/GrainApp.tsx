@@ -19,7 +19,6 @@ import { commands, events, type OnboardingStep } from "@/bindings";
 import { ThemeProvider, useTheme } from "@/contexts/ThemeContext";
 import { useSettings } from "@/hooks/useSettings";
 import { useModelStore } from "@/stores/modelStore";
-import { OnboardingLayout } from "./components/onboarding/OnboardingLayout";
 import {
   hashForRoute,
   routeFromHash,
@@ -647,11 +646,12 @@ function NextShell() {
 
   if (onboardingStep === null)
     return (
-      <OnboardingLayout step={0}>
-        <div className="onboarding-loading" role="status">
+      <div className="app grain-root" data-theme={isDark ? "dark" : "light"}>
+        <WindowChrome />
+        <div className="startup-status" role="status">
           {t("onboarding.setup.loading")}
         </div>
-      </OnboardingLayout>
+      </div>
     );
   if (onboardingStep === "accessibility") {
     return (

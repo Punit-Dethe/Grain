@@ -368,7 +368,7 @@ async function activate(locator) {
 async function closePanel() {
   const page = await findWindow("agent-panel");
   if (!page) return;
-  await activate(page.locator("button.agent-notch-close"));
+  await activate(page.getByRole("button", { name: /^(Close|Cancel) Agent$/ }));
   await waitFor(
     "Agent window destruction",
     async () => page.isClosed() || !(await findWindow("agent-panel")),
@@ -394,13 +394,43 @@ async function request(instruction = "hello", { timeoutMs = 20000 } = {}) {
   return page;
 }
 async function scriptedReply() {
+  await invoke("agent_history_new");
   await invoke("agent_harness_submit", { instruction: "hello" });
   const page = await panel();
   await page.getByText("Harness ready", { exact: true }).waitFor();
 }
 const handlers = {
   "agent.model-reply": scriptedReply,
+  async "agent.closed-notch-view"() {
+    const release = model.holdNextCanvasReply();
+    try {
+      await invoke("agent_history_new");
+      await invoke("change_agent_dynamic_ui_setting", { enabled: true });
+      const start = model.journal.length;
+      await invoke("agent_harness_submit", { instruction: "model_wait" });
+      const original = await panel();
+      await waitFor("Held canvas request", () =>
+        model.journal.slice(start).some((entry) => entry.state === "received"),
+      );
+      const { generation } = await invoke("agent_notch_status");
+      await invoke("agent_open_summon", { generation });
+      await activate(original.getByRole("button", { name: "Close Agent" }));
+      await waitFor("Original notch closed", () => original.isClosed());
+
+      release();
+      const returned = await panel();
+      assert.notEqual(returned, original);
+      await returned
+        .locator(".gui-heading")
+        .filter({ hasText: /^Lunch options$/ })
+        .waitFor();
+      await returned.getByRole("button", { name: "Show soups" }).waitFor();
+    } finally {
+      release();
+    }
+  },
   async "agent.close-model"() {
+    await invoke("agent_history_new");
     const start = model.journal.length;
     await invoke("agent_harness_submit", { instruction: "model_wait" });
     await waitFor("Held model request", () =>

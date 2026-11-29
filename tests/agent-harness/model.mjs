@@ -399,6 +399,7 @@ function mcpResultReply(content, requested, extensionId) {
 export async function startModel({ fault } = {}) {
   let workflowMode = "normal";
   let beforeConfiguredCall;
+  let heldCanvasReply;
   const journal = [];
   const sockets = new Set();
   const timers = new Set();
@@ -418,6 +419,8 @@ export async function startModel({ fault } = {}) {
       }
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       const reply = nextReply(body, fault, workflowMode);
+      const canvasReply = reply.delayMs && heldCanvasReply;
+      if (canvasReply) heldCanvasReply = undefined;
       if (reply.configuredCall && beforeConfiguredCall) {
         const mutate = beforeConfiguredCall;
         beforeConfiguredCall = undefined;
@@ -480,6 +483,7 @@ export async function startModel({ fault } = {}) {
       if (reply.delayMs) {
         await new Promise((resolve) => {
           const timer = setTimeout(done, reply.delayMs);
+          if (canvasReply) void canvasReply.then(done);
           timers.add(timer);
           function done() {
             clearTimeout(timer);
@@ -506,7 +510,9 @@ export async function startModel({ fault } = {}) {
               index: 0,
               message: {
                 role: "assistant",
-                content: reply.content ?? null,
+                content: canvasReply
+                  ? 'Here is your menu.\nroot = Canvas([Heading("Lunch options"), Buttons([Button("Show soups", @ToAssistant("Show soup options"))])])'
+                  : (reply.content ?? null),
                 ...(reply.tool_calls ? { tool_calls: reply.tool_calls } : {}),
               },
               finish_reason: reply.tool_calls ? "tool_calls" : "stop",
@@ -539,6 +545,12 @@ export async function startModel({ fault } = {}) {
   return {
     port: server.address().port,
     journal,
+    holdNextCanvasReply() {
+      assert.equal(heldCanvasReply, undefined);
+      const gate = Promise.withResolvers();
+      heldCanvasReply = gate.promise;
+      return gate.resolve;
+    },
     beforeNextConfiguredCall(mutate) {
       beforeConfiguredCall = mutate;
     },

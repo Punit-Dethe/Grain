@@ -33,7 +33,7 @@ pub enum Stage {
 
 pub struct Models {
     pub diarizer: PathBuf,
-    /// A reviewed Parakeet TDT v2/v3 model (the Flow contract).
+    /// A reviewed Parakeet TDT v2/v3 or Fluid Speech Pro artifact.
     pub asr: PathBuf,
 }
 

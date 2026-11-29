@@ -1380,6 +1380,12 @@ async agentCancelNotch(generation: number) : Promise<void> {
     await TAURI_INVOKE("agent_cancel_notch", { generation });
 },
 /**
+ * Retract the open notch while allowing an in-flight turn to finish.
+ */
+async agentDismissNotch(generation: number) : Promise<void> {
+    await TAURI_INVOKE("agent_dismiss_notch", { generation });
+},
+/**
  * [GRAIN] The Stop button: end the running Agent request now. The model call
  * and any waiting tool call are dropped; a tool already executing may have
  * had effects. Its `agent_run` returns the cancelled error, and the recorded
@@ -2397,7 +2403,11 @@ speaking: boolean;
 /**
  * The speech playing now (any notch state): its Stop button's id.
  */
-voice: number | null }
+voice: number | null; 
+/**
+ * A view that arrived after the previous notch closed.
+ */
+returned_view: string | null }
 /**
  * The panel's per-turn reply, optionally carrying a host-held action confirmation.
  */

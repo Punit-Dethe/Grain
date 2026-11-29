@@ -1138,8 +1138,8 @@ test("configured runtime oracle binds the actual directory owner and refuses unr
     assert.ok(selectScenarios("all").includes(entry));
   }
   const checkpoint = selectScenarios("mcp-connection-checkpoint");
-  assert.equal(checkpoint.length, 37);
-  assert.equal(new Set(checkpoint.map((x) => x.id)).size, 37);
+  assert.equal(checkpoint.length, 38);
+  assert.equal(new Set(checkpoint.map((x) => x.id)).size, 38);
   assert.deepEqual(
     new Set(checkpoint),
     new Set([
@@ -1889,7 +1889,10 @@ test("scenario IDs are unique and each suite is explicit", () => {
     new Set(scenarios.map((scenario) => scenario.id)).size,
     scenarios.length,
   );
-  assert.equal(selectScenarios("smoke").length, 2);
+  assert.deepEqual(
+    selectScenarios("smoke").map((scenario) => scenario.id),
+    ["agent.model-reply", "agent.close-model", "agent.closed-notch-view"],
+  );
   assert.equal(
     selectScenarios("all").length,
     scenarios.length -

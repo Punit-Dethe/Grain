@@ -85,7 +85,8 @@ fn first_step_line(first_round: bool, reply: &LlmToolReply) -> Option<String> {
     {
         return None;
     }
-    crate::grain_tts::step_line(&reply.content)
+    let (text, _) = crate::grain_agent_canvas::split_ui(&reply.content);
+    crate::grain_tts::step_line(&text)
 }
 
 /// Strip the same-round marker. Returns the reply only when the marker leads
@@ -399,11 +400,21 @@ pub struct AgentState {
     open_shown: AtomicBool,
     /// [GRAIN] A recorded chat request is running (it may outlive the notch).
     chat_running: AtomicBool,
+    /// The run from a dismissed notch may open a fresh notch with its view.
+    dismissed_view: Mutex<Option<DismissedView>>,
+    /// View to show when a fresh notch opens for a dismissed turn.
+    returned_view: Mutex<Option<(u64, String)>>,
     /// [GRAIN] Compact spoken reply (`agent_compact_voice`): the summon whose
     /// first reply is being read aloud with the notch kept compact; 0 = none.
     /// When that speech ends the notch retracts on its own; opening it by hand
     /// clears this so the open reply stays.
     compact_speech: AtomicU64,
+}
+
+struct DismissedView {
+    generation: u64,
+    dismissed: bool,
+    program: Option<String>,
 }
 
 /// One conversation turn from the frontend.
@@ -759,6 +770,8 @@ fn summon_inner(app: &AppHandle) {
             }
 
             clear_pending_action(&app);
+            state.dismissed_view.lock().unwrap().take();
+            state.returned_view.lock().unwrap().take();
             *state.context.lock().unwrap() = None;
             state.opened.store(false, Ordering::SeqCst);
             state.open_shown.store(false, Ordering::SeqCst);
@@ -1021,9 +1034,16 @@ fn build_window(
                         .is_ok()
                     {
                         *image = None;
+                        drop(image);
+                        state
+                            .returned_view
+                            .lock()
+                            .unwrap()
+                            .take_if(|(owner, _)| *owner == built_for);
                         state.reply_visible.store(false, Ordering::SeqCst);
                         close_keeping_chat(&app);
                         crate::capability::prefetch::clear();
+                        schedule_returned_view(&app, built_for);
                     }
                 }
             }
@@ -1366,20 +1386,31 @@ fn ensure_capture_notch(app: &AppHandle, generation: u64) {
 /// Pre-create the hand-opened notch, hidden, while the sliver fills, so the
 /// WebView has loaded by the time it is shown. Main loop only.
 pub(crate) fn prewarm_open(app: &AppHandle) {
+    prewarm_notch(app, None);
+}
+
+fn prewarm_notch(app: &AppHandle, returned: Option<(u64, String)>) -> bool {
     if !get_settings(app).agent_enabled
         || app.get_webview_window(PANEL_LABEL).is_some()
         || blocks_dictation(app)
         || waiting_for_reply(app)
     {
-        return;
+        return false;
     }
     let state = app.state::<AgentState>();
-    *state.context.lock().unwrap() = None;
     let generation = {
         let mut image = state.screen_image.lock().unwrap();
+        if returned.as_ref().is_some_and(|(dismissed, _)| {
+            state.summon_gen.load(Ordering::SeqCst) != dismissed.wrapping_add(1)
+        }) {
+            return false;
+        }
         *image = None;
         state.summon_gen.fetch_add(1, Ordering::SeqCst) + 1
     };
+    state.dismissed_view.lock().unwrap().take();
+    *state.returned_view.lock().unwrap() = returned.map(|(_, program)| (generation, program));
+    *state.context.lock().unwrap() = None;
     state.reply_visible.store(false, Ordering::SeqCst);
     state.open_shown.store(false, Ordering::SeqCst);
     state.opened.store(true, Ordering::SeqCst);
@@ -1389,13 +1420,15 @@ pub(crate) fn prewarm_open(app: &AppHandle) {
         Ok(window) => window,
         Err(error) => {
             warn!("[GRAIN] agent: failed to create the notch: {error}");
+            state.returned_view.lock().unwrap().take();
             state.opened.store(false, Ordering::SeqCst);
-            return;
+            return false;
         }
     };
     place_notch_at_text_scale(&window, NOTCH_REPLY);
     #[cfg(windows)]
     set_notch_region(&window, Some(NOTCH_COMPACT));
+    true
 }
 
 /// Drop a pre-created notch the pointer abandoned before it opened.
@@ -1415,10 +1448,13 @@ pub(crate) fn open_notch(app: &AppHandle) {
     if app.get_webview_window(PANEL_LABEL).is_none() {
         prewarm_open(app);
     }
-    if !state.opened.load(Ordering::SeqCst) || state.open_shown.swap(true, Ordering::SeqCst) {
+    let generation = state.notch_generation.load(Ordering::SeqCst);
+    if state.summon_gen.load(Ordering::SeqCst) != generation
+        || !state.opened.load(Ordering::SeqCst)
+        || state.open_shown.swap(true, Ordering::SeqCst)
+    {
         return; // A capture owns the notch, or it is already open.
     }
-    let generation = state.notch_generation.load(Ordering::SeqCst);
     let Some(window) = app.get_webview_window(PANEL_LABEL) else {
         state.open_shown.store(false, Ordering::SeqCst);
         return;
@@ -1844,6 +1880,8 @@ pub struct AgentNotchStatus {
     speaking: bool,
     /// The speech playing now (any notch state): its Stop button's id.
     voice: Option<u64>,
+    /// A view that arrived after the previous notch closed.
+    returned_view: Option<String>,
 }
 
 #[tauri::command]
@@ -1851,6 +1889,13 @@ pub struct AgentNotchStatus {
 pub fn agent_notch_status(app: AppHandle) -> AgentNotchStatus {
     let state = app.state::<AgentState>();
     let generation = state.notch_generation.load(Ordering::SeqCst);
+    let returned_view = state
+        .returned_view
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|(owner, _)| *owner == generation)
+        .map(|(_, program)| program.clone());
     AgentNotchStatus {
         generation,
         opened: state.opened.load(Ordering::SeqCst),
@@ -1861,6 +1906,7 @@ pub fn agent_notch_status(app: AppHandle) -> AgentNotchStatus {
         working: reply_wait_is_current(&app, generation),
         speaking: generation != 0 && state.compact_speech.load(Ordering::SeqCst) == generation,
         voice: crate::grain_tts::current_speech(),
+        returned_view,
     }
 }
 
@@ -2001,6 +2047,7 @@ const STREAM_EMIT_EVERY: Duration = Duration::from_millis(50);
 struct StreamTurn {
     app: AppHandle,
     generation: Option<u64>,
+    dynamic_ui: bool,
     state: Mutex<StreamTurnState>,
 }
 
@@ -2011,10 +2058,11 @@ struct StreamTurnState {
 }
 
 impl StreamTurn {
-    fn new(app: &AppHandle, generation: Option<u64>) -> Arc<Self> {
+    fn new(app: &AppHandle, generation: Option<u64>, dynamic_ui: bool) -> Arc<Self> {
         Arc::new(Self {
             app: app.clone(),
             generation,
+            dynamic_ui,
             state: Mutex::default(),
         })
     }
@@ -2035,7 +2083,11 @@ impl StreamTurn {
             let _ = self.app.emit_to(PANEL_LABEL, "agent-stream", "");
             return;
         };
-        let (visible, _) = crate::grain_agent_canvas::split_ui(text);
+        let visible = if self.dynamic_ui {
+            crate::grain_agent_canvas::split_ui(text).0
+        } else {
+            text.trim().to_owned()
+        };
         if let Some(feed) = &state.speech {
             feed.update(&visible);
         } else if speak_now(&visible) {
@@ -2660,15 +2712,95 @@ pub fn global_close(app: &AppHandle) {
         return;
     }
 
-    // Cancel immediately; the window closes once its shell has retracted.
-    let Some(closing_session) = app
-        .try_state::<AgentState>()
-        .map(|state| state.summon_gen.load(Ordering::SeqCst))
+    let handle = app.clone();
+    let generation = app.state::<AgentState>().summon_gen.load(Ordering::SeqCst);
+    let _ = app.run_on_main_thread(move || dismiss_notch(&handle, generation));
+}
+
+/// Retract the open notch while allowing an in-flight turn to finish.
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_dismiss_notch(app: AppHandle, generation: u64) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || dismiss_notch(&handle, generation));
+}
+
+fn dismiss_notch(app: &AppHandle, generation: u64) {
+    let state = app.state::<AgentState>();
+    if state.summon_gen.load(Ordering::SeqCst) != generation {
+        return;
+    }
+    if reply_shown(app) {
+        let mut dismissed = state.dismissed_view.lock().unwrap();
+        if let Some(view) = dismissed
+            .as_mut()
+            .filter(|view| view.generation == generation)
+        {
+            view.dismissed = true;
+        }
+    }
+    close_keeping_chat(app);
+    close_panel_animated(app, generation);
+}
+
+fn finish_dismissed_view(app: &AppHandle, generation: u64, program: Option<&str>) {
+    let state = app.state::<AgentState>();
+    let mut dismissed = state.dismissed_view.lock().unwrap();
+    let Some(view) = dismissed
+        .as_mut()
+        .filter(|view| view.generation == generation)
     else {
         return;
     };
-    close_keeping_chat(app);
-    close_panel_animated(app, closing_session);
+    if let Some(program) = program.filter(|_| view.dismissed) {
+        view.program = Some(program.to_owned());
+    } else {
+        dismissed.take();
+        return;
+    }
+    drop(dismissed);
+    schedule_returned_view(app, generation);
+}
+
+/// A reply may finish on either side of the close animation. Try from both
+/// completions, once the old window is gone and this turn still owns the slot.
+fn schedule_returned_view(app: &AppHandle, generation: u64) {
+    let state = app.state::<AgentState>();
+    if !state
+        .dismissed_view
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|view| view.generation == generation && view.program.is_some())
+    {
+        return;
+    }
+    let app = app.clone();
+    // Destroyed runs within the window event. Post back after Tauri releases
+    // the old window, as with a superseding capture.
+    tauri::async_runtime::spawn(async move {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let app = &handle;
+            let state = app.state::<AgentState>();
+            if state.summon_gen.load(Ordering::SeqCst) != generation.wrapping_add(1)
+                || app.get_webview_window(PANEL_LABEL).is_some()
+            {
+                return;
+            }
+            let program = state
+                .dismissed_view
+                .lock()
+                .unwrap()
+                .take_if(|view| view.generation == generation && view.program.is_some())
+                .and_then(|view| view.program);
+            if let Some(program) = program {
+                if prewarm_notch(app, Some((generation, program))) {
+                    open_notch(app);
+                }
+            }
+        });
+    });
 }
 
 /// Retract the notch into the screen edge, then close it. The close is timed
@@ -3160,12 +3292,23 @@ pub async fn agent_run(
         }
         state.execution.begin()?
     };
+    let notch_generation = state.notch_generation.load(Ordering::SeqCst);
+    if ui_prompt.is_some() {
+        let mut dismissed = state.dismissed_view.lock().unwrap();
+        if state.summon_gen.load(Ordering::SeqCst) == notch_generation {
+            *dismissed = Some(DismissedView {
+                generation: notch_generation,
+                dismissed: false,
+                program: None,
+            });
+        }
+    }
     // A new turn silences the previous reply's talk-back.
     crate::grain_tts::stop();
     let chat_run = record.then(|| ChatRun::start(&app, &messages));
     // [GRAIN] EXPERIMENT: stream this turn's model calls into the chat.
-    let stream = StreamTurn::new(&app, generation);
-    let mut reply = run
+    let stream = StreamTurn::new(&app, generation, ui_prompt.is_some());
+    let result = run
         .wait(
             registration,
             crate::llm_client::stream::SINK.scope(
@@ -3173,12 +3316,21 @@ pub async fn agent_run(
                 agent_run_owned(&app, messages, context, ui_prompt.as_deref(), &run),
             ),
         )
-        .await?;
+        .await;
+    let mut reply = match result {
+        Ok(reply) => reply,
+        Err(error) => {
+            finish_dismissed_view(&app, notch_generation, None);
+            return Err(error);
+        }
+    };
     if let Ok(reply) = &mut reply {
-        if ui_prompt.is_some() && reply.confirm_action.is_none() {
+        if ui_prompt.is_some() {
             let (text, ui) = crate::grain_agent_canvas::split_ui(&reply.text);
             reply.text = text;
-            reply.ui = ui;
+            if reply.confirm_action.is_none() {
+                reply.ui = ui;
+            }
         }
         // A reply with a view always opens the notch to show it: never the
         // compact spoken presentation, even with `agent_compact_voice`.
@@ -3217,6 +3369,11 @@ pub async fn agent_run(
             }
         }
     }
+    finish_dismissed_view(
+        &app,
+        notch_generation,
+        reply.as_ref().ok().and_then(|reply| reply.ui.as_deref()),
+    );
     reply
 }
 

@@ -13,7 +13,7 @@ pub(crate) const UI_RULE: &str = "GENERATIVE UI: a reply in this chat can carry 
 
 /// Last in the prompt, so it wins over the component reference's own
 /// "start with root" rule.
-pub(crate) const UI_FORMAT_RULE: &str = "REPLY FORMAT WITH A VIEW: first your chat reply, which is shown in the chat and read aloud: one or two short, warm, conversational sentences that give the answer straight away, like a friend telling you (\"It's 14 degrees with light rain until 3, then it clears up nicely.\"). Never describe the view or say you opened, showed or made something; no lists, URLs, symbols or markdown in it. Then, on a new line, the OpenUI Lang program starting with `root = Canvas(`: no code fences and nothing after it. WITHOUT A VIEW: reply normally and write no program.";
+pub(crate) const UI_FORMAT_RULE: &str = "REPLY FORMAT WITH A VIEW: first your chat reply, which is shown in the chat and read aloud: one or two short, warm, conversational sentences that give the answer straight away, like a friend telling you (\"It's 14 degrees with light rain until 3, then it clears up nicely.\"). Never read out button labels or follow-up prompts, describe the view, or say you opened, showed or made something; no lists, URLs, symbols or markdown in it. Then, on a new line, the OpenUI Lang program starting with `root = Canvas(`: no code fences and nothing after it. WITHOUT A VIEW: reply normally and write no program.";
 
 /// With Polished UI on (`Settings::agent_polished_ui`): design every view
 /// instead of dumping the answer into the plainest blocks.
@@ -36,41 +36,85 @@ fn opens_program(line: &str) -> bool {
         .is_some_and(|rest| rest.trim_start().starts_with('='))
 }
 
+fn opens_ui_fence(line: &str) -> bool {
+    line.trim_start()
+        .strip_prefix("```")
+        .and_then(|tag| tag.trim().get(..6))
+        .is_some_and(|tag| tag.eq_ignore_ascii_case("openui"))
+}
+
+/// A model may declare a component or action before its root. Recognize it
+/// as soon as the call starts, before a label or URL can enter streamed speech.
+fn declares_component(line: &str) -> bool {
+    let Some((name, value)) = line.trim_start().split_once('=') else {
+        return false;
+    };
+    let name = name.trim_end();
+    if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+        return false;
+    }
+    let value = value
+        .trim_start()
+        .trim_start_matches(['[', '@'])
+        .trim_start();
+    let Some((component, _)) = value.split_once('(') else {
+        return false;
+    };
+    let component = component.trim_end();
+    component.starts_with(|c: char| c.is_ascii_uppercase())
+        && component.bytes().all(|c| c.is_ascii_alphanumeric())
+}
+
+fn reply_text(text: &str) -> String {
+    let text = text.trim();
+    match text.get(..4) {
+        Some(tag) if tag.eq_ignore_ascii_case("say:") => {
+            text[4..].trim().trim_matches('"').trim().to_owned()
+        }
+        _ => text.to_owned(),
+    }
+}
+
 /// Split a reply into its chat text and the view program after it (`None`
 /// when there is none). Tolerates a code fence around the program and a
 /// leftover `SAY:` tag on the text.
 pub(crate) fn split_ui(reply: &str) -> (String, Option<String>) {
     let mut offset = 0;
     let mut start = None;
+    let mut code_fence = false;
     for line in reply.split_inclusive('\n') {
-        if opens_program(line) {
+        if !code_fence && (opens_program(line) || opens_ui_fence(line) || declares_component(line))
+        {
             start = Some(offset);
             break;
+        }
+        if let Some(tag) = line.trim_start().strip_prefix("```") {
+            code_fence = !code_fence && !tag.trim().is_empty();
         }
         offset += line.len();
     }
     let Some(start) = start else {
-        return (reply.trim().to_owned(), None);
+        return (reply_text(reply), None);
     };
     let mut text = reply[..start].trim_end();
     // An opening fence right above the program.
-    if let Some((before, last)) = text.rsplit_once('\n').or(Some(("", text))) {
-        if last.trim_start().starts_with("```") {
-            text = before.trim_end();
-        }
+    let (before, last) = text.rsplit_once('\n').unwrap_or(("", text));
+    if last.trim_start().starts_with("```") {
+        text = before.trim_end();
     }
-    let text = text.trim();
-    let text = match text.get(..4) {
-        Some(tag) if tag.eq_ignore_ascii_case("say:") => text[4..].trim(),
-        _ => text,
-    };
-    let text = text.trim_matches('"').trim().to_owned();
     let mut program = &reply[start..];
+    if opens_ui_fence(program.lines().next().unwrap_or_default()) {
+        program = program.split_once('\n').map_or("", |(_, body)| body);
+    }
     if let Some(end) = program.find("\n```") {
         program = &program[..end];
     }
     let program = program.trim();
-    (text, (!program.is_empty()).then(|| program.to_owned()))
+    let ui = program
+        .lines()
+        .any(opens_program)
+        .then(|| program.to_owned());
+    (reply_text(text), ui)
 }
 
 #[cfg(test)]
@@ -100,6 +144,20 @@ mod tests {
     }
 
     #[test]
+    fn component_labels_stay_out_of_streamed_and_final_prose() {
+        let prefix = "SAY: \"I found two options.\"\nmore = Buttons([Button(\"Open the map. Should I show you?\")])";
+        assert_eq!(split_ui(prefix), ("I found two options.".into(), None));
+        let reply = format!("{prefix}\nroot = Canvas([more])");
+        let (text, ui) = split_ui(&reply);
+        assert_eq!(text, "I found two options.");
+        assert_eq!(ui.as_deref(), reply.split_once('\n').map(|(_, ui)| ui));
+        assert_eq!(
+            split_ui("I found two options.\n```openui\nmore = Buttons(["),
+            ("I found two options.".into(), None)
+        );
+    }
+
+    #[test]
     fn polish_is_only_asked_for_when_on() {
         assert!(ui_prompt("SPEC", true).contains(UI_POLISH_RULE));
         // Polished views reach for real artwork (and only real URLs).
@@ -115,6 +173,8 @@ mod tests {
             split_ui("  Just a sentence about rooted trees.  "),
             ("Just a sentence about rooted trees.".to_owned(), None)
         );
+        let code = "An example:\n```python\nwidget = Button(\"Open\")\n```";
+        assert_eq!(split_ui(code), (code.to_owned(), None));
         // Multi-byte text right at the tag boundary must not panic.
         assert_eq!(split_ui("Sé"), ("Sé".to_owned(), None));
     }

@@ -607,6 +607,10 @@ export function AgentPanel() {
             setBusy(false);
           }
         }
+        if (status.returned_view) {
+          setMode("chat");
+          presentUiRef.current(status.returned_view);
+        }
         if (status.opened && status.shown) open();
         generationRef.current = status.generation;
         setCapture({
@@ -663,12 +667,14 @@ export function AgentPanel() {
     return () => window.clearTimeout(timer);
   }, [hoverOpening, canOpenEarly, openEarly]);
 
-  /** Close the reply the same way the host closes it: retract, then close. */
+  /** Retract the notch while the host keeps any in-flight result. */
   const dismiss = useCallback(() => {
-    setClosing(true);
-    // Matches --notch-close in agent.css (and NOTCH_CLOSE in agent.rs).
-    window.setTimeout(() => void win.close(), 320);
-  }, [win]);
+    void (async () => {
+      const generation =
+        generationRef.current ?? (await commands.agentNotchStatus()).generation;
+      await commands.agentDismissNotch(generation);
+    })().catch(console.error);
+  }, []);
 
   useEffect(() => {
     if (!revealed) return;

@@ -22,6 +22,13 @@ export const scenarios = [
     description:
       "Closing the real Agent cancels its held model request and a fresh request succeeds",
   },
+  {
+    id: "agent.closed-notch-view",
+    suite: "smoke",
+    checks: [],
+    description:
+      "A generated view reopens after dismissing the expanded notch during its request",
+  },
   ...[
     [
       "agent.workflow-stop-mcp",
