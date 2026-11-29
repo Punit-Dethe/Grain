@@ -295,14 +295,16 @@ impl LayeredWindowAdapter {
             return;
         };
 
-        let should_draw = force || self.needs_redraw.replace(false);
+        let should_draw =
+            force || self.needs_redraw.replace(false) || self.window.has_active_animations();
         if !should_draw {
             return;
         }
 
         // Clear to fully transparent premultiplied black before rendering so
         // rounded corners, fade masks, and hover animations composite cleanly.
-        let stride = surface.width as usize;
+        let (w, h) = (surface.width, surface.height);
+        let stride = w as usize;
         let pixels = surface.pixels_mut();
         pixels.fill(BgraPixel(0));
         self.renderer
@@ -313,8 +315,8 @@ impl LayeredWindowAdapter {
         let dst_pt = POINT { x: pos.x, y: pos.y };
         let src_pt = POINT { x: 0, y: 0 };
         let win_size = SIZE {
-            cx: surface.width as i32,
-            cy: surface.height as i32,
+            cx: w as i32,
+            cy: h as i32,
         };
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
@@ -363,13 +365,11 @@ impl WindowAdapter for LayeredWindowAdapter {
     fn set_size(&self, size: WindowSize) {
         let sf = self.scale_factor.get();
         let phys = size.to_physical(sf);
-        if phys != self.size.get() {
-            self.size.set(phys);
-            let logical = size.to_logical(sf);
-            self.window
-                .dispatch_event(WindowEvent::Resized { size: logical });
-            self.needs_redraw.set(true);
-        }
+        self.size.set(phys);
+        let logical = size.to_logical(sf);
+        self.window
+            .dispatch_event(WindowEvent::Resized { size: logical });
+        self.needs_redraw.set(true);
     }
 
     fn position(&self) -> Option<PhysicalPosition> {
@@ -398,6 +398,15 @@ impl WindowAdapter for LayeredWindowAdapter {
     fn set_visible(&self, visible: bool) -> Result<(), PlatformError> {
         self.visible.set(visible);
         if visible {
+            // Ensure the attached Slint component has the exact current scale &
+            // logical size before painting the first frame.
+            let sf = self.scale_factor.get();
+            let phys = self.size.get();
+            self.window
+                .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: sf });
+            self.window.dispatch_event(WindowEvent::Resized {
+                size: WindowSize::Physical(phys).to_logical(sf),
+            });
             // Paint the first frame BEFORE revealing the layered window so
             // there is zero blank flash on show.
             self.redraw_if_needed(true);

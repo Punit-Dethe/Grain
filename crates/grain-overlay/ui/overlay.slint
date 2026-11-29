@@ -126,6 +126,8 @@ component Waveform inherits Rectangle {
 export component OverlayWindow inherits Window {
     // Window chrome: frameless, always on top, fully transparent canvas.
     title: "Grain Overlay";
+    width: 266px;
+    height: 50px;
     no-frame: true;
     always-on-top: true;
     background: transparent;
@@ -396,7 +398,8 @@ export component OverlayWindow inherits Window {
 
             // Right slot: elapsed timer (expanded live streaming) + cancel button.
             if root.effective-show-close: HorizontalLayout {
-                x: parent.width - self.preferred-width - 10px;
+                width: self.preferred-width;
+                x: parent.width - self.width - 10px;
                 y: (parent.height - 22px) / 2;
                 height: 22px;
                 spacing: 10px;
