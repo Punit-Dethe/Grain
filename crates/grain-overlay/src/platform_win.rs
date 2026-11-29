@@ -651,9 +651,20 @@ impl Platform for WinLayeredPlatform {
 
             // 5. Sleep efficiently with 0% CPU until either the next Slint animation
             //    frame/timer or a Win32/IPC wakeup message arrives.
-            let timeout_ms = match slint::platform::duration_until_next_timer_update() {
-                Some(d) => d.as_millis().clamp(1, u32::MAX as u128) as u32,
-                None => INFINITE_MS,
+            //    `duration_until_next_timer_update()` does NOT include active
+            //    property animations, so cap wait to ~16ms while animating.
+            let animating = ACTIVE_ADAPTER.with(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .is_some_and(|a| a.visible.get() && a.inner.window().has_active_animations())
+            });
+            let timer_wait = slint::platform::duration_until_next_timer_update()
+                .map(|d| d.as_millis().clamp(1, u32::MAX as u128) as u32);
+            let timeout_ms = match (animating, timer_wait) {
+                (true, Some(ms)) => ms.min(16),
+                (true, None) => 16,
+                (false, Some(ms)) => ms,
+                (false, None) => INFINITE_MS,
             };
 
             unsafe {

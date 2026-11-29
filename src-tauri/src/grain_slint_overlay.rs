@@ -324,9 +324,6 @@ fn to_payload(
 /// Start the resident Slint overlay worker when overlays are enabled, or keep
 /// zero process/RAM overhead when `overlay_style == None`.
 pub fn init(app: &AppHandle) {
-    if !is_active() {
-        return;
-    }
     if settings::get_settings(app).overlay_style == OverlayStyle::None {
         return;
     }
