@@ -116,6 +116,7 @@ fn build_configure_message(app: &AppHandle) -> HostMessage {
     HostMessage::Configure {
         edge,
         hide_compact_close: settings.pill_hide_close_button,
+        agent_notch_autohide: settings.agent_notch_autohide,
         strings: overlay_strings_for_locale(&settings.app_language),
     }
 }

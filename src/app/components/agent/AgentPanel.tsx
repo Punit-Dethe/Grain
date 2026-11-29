@@ -219,10 +219,17 @@ export function AgentPanel() {
     "opened" | "listening"
   > | null>(null);
   const [resizing, setResizing] = useState(false);
+  const [autohide, setAutohide] = useState(false);
   useEffect(() => {
     void commands
       .agentChatSize()
       .then((size) => setChatSize({ w: size.width, h: size.height }))
+      .catch(console.error);
+    void commands
+      .getAppSettings()
+      .then((res) => {
+        if (res.status === "ok") setAutohide(Boolean(res.data.agent_notch_autohide));
+      })
       .catch(console.error);
   }, []);
   const [canvasDraft, setCanvasDraft] = useState(false);
@@ -669,6 +676,8 @@ export function AgentPanel() {
 
   /** Retract the notch while the host keeps any in-flight result. */
   const dismiss = useCallback(() => {
+    // Start retract animation immediately so fast closes never wait on IPC.
+    setClosing(true);
     void (async () => {
       const generation =
         generationRef.current ?? (await commands.agentNotchStatus()).generation;
@@ -1321,6 +1330,7 @@ export function AgentPanel() {
         ref={shellRef}
         className={`agent-notch${entering ? " is-entering" : ""}${revealed ? " is-reply" : ""}${fitted ? " is-fit" : ""}${closing ? " is-closing" : ""}${resizing ? " is-resizing" : ""}`}
         data-opened={capture?.opened ? "" : undefined}
+        data-autohide={autohide ? "" : undefined}
         style={
           {
             "--chat-w": `${chatSize.w}px`,

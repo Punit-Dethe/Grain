@@ -53,8 +53,9 @@ const NOTCH_COMPACT: (f64, f64) = (300.0, 24.0);
 /// The shell's CSS expansion (`--notch-grow` in agent.css) plus a frame.
 /// Native window work waits for it: any restyle mid-growth re-presents WebView2.
 const NOTCH_GROW: Duration = Duration::from_millis(460);
-/// The shell's retract-on-close (`--notch-close` in agent.css) plus a frame.
-const NOTCH_CLOSE: Duration = Duration::from_millis(320);
+/// The shell's retract-on-close (`--notch-close` in agent.css = 250ms) plus buffer
+/// so rapid closes after opening never cut off mid-animation.
+const NOTCH_CLOSE: Duration = Duration::from_millis(340);
 
 /// The Agent's system instruction. The user's dictated/typed instruction is the
 /// task; the selected text (if any) is supplied as context separately.

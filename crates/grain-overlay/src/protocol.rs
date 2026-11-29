@@ -144,6 +144,8 @@ pub enum HostMessage {
     Configure {
         edge: OverlayEdge,
         hide_compact_close: bool,
+        #[serde(default)]
+        agent_notch_autohide: bool,
         strings: OverlayStrings,
     },
     Show {

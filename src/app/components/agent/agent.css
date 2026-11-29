@@ -23,8 +23,8 @@ html[data-window="agent-panel"] body {
   --notch-ease: cubic-bezier(0.16, 1, 0.3, 1);
   /* NOTCH_GROW in agent.rs and the grown timer in AgentPanel wait for this. */
   --notch-grow: 420ms;
-  /* NOTCH_CLOSE in agent.rs and `dismiss` in AgentPanel wait for this. */
-  --notch-close: 300ms;
+  /* NOTCH_CLOSE in agent.rs (340ms) gives this 250ms retract full clearance. */
+  --notch-close: 250ms;
   --notch-reply-header: 34px;
   /* The chat shell's default (CHAT_SIZE in AgentPanel.tsx); the shell sets
      the user's dragged size inline. The window is larger (room for the
@@ -219,9 +219,20 @@ html[data-window="agent-panel"] body {
   transition:
     width var(--notch-close) cubic-bezier(0.4, 0, 0.2, 1),
     height var(--notch-close) cubic-bezier(0.4, 0, 0.2, 1),
+    opacity var(--notch-close) ease-out,
     box-shadow var(--notch-close) ease,
     border-radius var(--notch-close) cubic-bezier(0.4, 0, 0.2, 1),
     background-color var(--notch-close) ease;
+}
+
+/* When the resting sliver is auto-hidden, retract cleanly straight into nothing
+   instead of stopping on an intermediate 120x6 sliver. */
+.agent-notch[data-autohide].is-closing,
+.agent-notch[data-autohide].is-reply.is-fit.is-closing {
+  width: min(220px, 100vw);
+  height: 0px;
+  opacity: 0;
+  border-radius: 0 0 12px 12px;
 }
 
 .agent-notch.is-closing .agent-notch-header > *,

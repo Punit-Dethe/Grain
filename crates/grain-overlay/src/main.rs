@@ -32,8 +32,8 @@ slint::include_modules!();
 
 /// Duration to wait for the exit fade before unmapping the native OS window.
 const HIDE_ANIM_MS: u64 = 240;
-/// Duration to wait for the Agent notch retract animation before unmapping.
-const AGENT_HIDE_ANIM_MS: u64 = 300;
+/// Duration to wait for the Agent notch retract animation (240ms) before unmapping.
+const AGENT_HIDE_ANIM_MS: u64 = 280;
 /// Hover duration before opening the full Agent chat WebView (matches grain_notch_sliver.rs).
 const AGENT_HOVER_OPEN_SECS: f32 = 0.5;
 /// 2x supersampled analytical SDF rasterization scale for the 51x26 waveform.
@@ -380,6 +380,7 @@ enum ActiveOffer {
 struct RuntimeState {
     edge: OverlayEdge,
     hide_compact_close: bool,
+    agent_notch_autohide: bool,
     strings: OverlayStrings,
     presentation: OverlayStatePayload,
     model_loading: bool,
@@ -423,6 +424,7 @@ impl RuntimeState {
         Self {
             edge: OverlayEdge::Bottom,
             hide_compact_close: false,
+            agent_notch_autohide: false,
             strings: OverlayStrings::default(),
             presentation: OverlayStatePayload::default(),
             model_loading: false,
@@ -963,13 +965,16 @@ fn handle_host_message(
         HostMessage::Configure {
             edge,
             hide_compact_close,
+            agent_notch_autohide,
             strings,
         } => {
             let mut st = state_rc.borrow_mut();
             st.edge = edge;
             st.hide_compact_close = hide_compact_close;
+            st.agent_notch_autohide = agent_notch_autohide;
             st.strings = strings;
-            if st.window_visible {
+            ui.set_agent_autohide(agent_notch_autohide);
+            if st.window_visible && !st.agent_active {
                 sync_ui(ui, &mut st);
             }
         }
@@ -1123,6 +1128,7 @@ fn handle_host_message(
                 // the label never jumps mid-entrance.
                 let label = st.strings.agent_listening.clone();
                 ui.set_rtl(st.strings.rtl);
+                ui.set_agent_autohide(st.agent_notch_autohide);
                 ui.set_agent_phase(SharedString::from(phase_str));
                 ui.set_agent_label(SharedString::from(label));
                 let bar = st.build_agent_sliver_image();

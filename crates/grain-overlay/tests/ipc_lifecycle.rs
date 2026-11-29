@@ -48,6 +48,7 @@ fn worker_handles_full_dictation_and_offer_lifecycle_and_exits_cleanly() {
     send(&HostMessage::Configure {
         edge: OverlayEdge::Bottom,
         hide_compact_close: false,
+        agent_notch_autohide: false,
         strings: OverlayStrings::default(),
     });
     send(&HostMessage::Show {

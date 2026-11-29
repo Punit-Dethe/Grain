@@ -581,6 +581,7 @@ pub fn change_agent_notch_autohide_setting(
     settings.agent_notch_autohide = enabled;
     settings::write_settings(&app, settings);
     crate::grain_notch_sliver::sync(&app);
+    crate::grain_slint_overlay::sync_config(&app);
     Ok(())
 }
 
