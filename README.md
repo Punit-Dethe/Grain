@@ -10,15 +10,17 @@
   </p>
 </div>
 
+---
+
+Grain lets you talk instead of type, anywhere on your computer. Press a key, say what you want to write, and your words appear right where you're typing.
+
 <p align="center">
   <img src="docs/images/grain-overview.png" alt="Grain's Overview page: dictation, Agent and Prompt Record shortcuts above a list of recent transcriptions" width="900" />
 </p>
 
----
+The Overview page is where Grain opens. Your shortcuts for dictation, the Agent and Prompt Record sit at the top, and everything you've said is listed below: the words exactly as you spoke them, the AI-tidied version, and the recording to play back.
 
-Grain lets you talk instead of type, anywhere on your computer.
-
-Press a key, say what you want to write, and your words appear in whatever app you're already using: email, chat, documents, code, a search box. No copying and pasting, no switching windows.
+It works in whatever app you're already using: email, chat, documents, code, a search box. No copying and pasting, no switching windows.
 
 On top of that, Grain can tidy up what you said, take spoken requests like a personal assistant, and record and summarise your meetings. Speech recognition runs on your own computer, so your voice stays with you.
 
