@@ -325,6 +325,7 @@ static LANGUAGES: Lazy<HashSet<String>> = Lazy::new(|| {
 });
 
 /// Whether the picker offers this language identity.
+#[allow(dead_code, reason = "Grain owns language selection")] // [GRAIN]
 pub fn offers_language(identity: &str) -> bool {
     LANGUAGES.contains(identity)
 }

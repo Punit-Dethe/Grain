@@ -1,5 +1,4 @@
 use crate::audio_feedback::{play_feedback_sound, SoundType};
-use crate::audio_toolkit::VadPolicy;
 use crate::managers::audio::AudioRecordingManager;
 use crate::managers::history::HistoryManager;
 use crate::managers::model::ModelManager;
@@ -334,13 +333,9 @@ impl ShortcutAction for TranscribeAction {
             .as_ref()
             .map(|m| m.supports_streaming)
             .unwrap_or(false);
-        let vad_policy = if !settings.vad_enabled {
-            VadPolicy::Disabled
-        } else if model_supports_streaming {
-            VadPolicy::Streaming
-        } else {
-            VadPolicy::Offline
-        };
+        // [GRAIN] Keep capture policy shared with Grain's audio tests.
+        let vad_policy =
+            crate::grain_audio::capture_vad_policy(settings.vad_enabled, model_supports_streaming);
         // Before the model loads, whether it keeps its accuracy on long audio
         // is unknown, so assume not: the worker decides again with the loaded
         // model, and a wrong guess costs only an idle worker.

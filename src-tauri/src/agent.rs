@@ -3078,7 +3078,7 @@ mod run_ownership_tests {
         );
     }
 
-    async fn held_call() -> String {
+    fn held_call() -> String {
         let call = crate::action_exec::prepare(
             "test:write",
             "test",
@@ -3090,17 +3090,14 @@ mod run_ownership_tests {
             "digest",
         );
         let token = call.token.clone();
-        assert!(matches!(
-            crate::action_exec::run_or_confirm_opt(None, call, "Test").await,
-            crate::action_exec::Dispatch::AwaitConfirm(_)
-        ));
+        crate::action_exec::hold_test_confirmation(call, "Test");
         token
     }
 
     #[tokio::test]
     async fn completed_confirmation_survives_its_turn_but_is_consumed_once_or_discarded_on_close() {
         let control = AgentRunControl::default();
-        let token = held_call().await;
+        let token = held_call();
         let (run, registration) = control.begin().unwrap();
         run.wait(registration, async {
             run.publish_pending(token.clone()).unwrap();
@@ -3120,7 +3117,7 @@ mod run_ownership_tests {
         drop(approval);
         assert!(crate::action_exec::discard(&token));
 
-        let token = held_call().await;
+        let token = held_call();
         let (run, registration) = control.begin().unwrap();
         run.wait(registration, async {
             run.publish_pending(token.clone()).unwrap();
@@ -3139,12 +3136,12 @@ mod run_ownership_tests {
         let control = AgentRunControl::default();
         let (run, _) = control.begin().unwrap();
         control.cancel();
-        let token = held_call().await;
+        let token = held_call();
         assert!(run.publish_pending(token.clone()).is_err());
         assert!(!crate::action_exec::discard(&token));
         drop(run);
 
-        let token = held_call().await;
+        let token = held_call();
         let (run, _) = control.begin().unwrap();
         run.publish_pending(token.clone()).unwrap();
         drop(run);
@@ -4002,7 +3999,7 @@ mod tool_continuation_tests {
         })
     }
 
-    async fn confirmation() -> AgentConfirm {
+    fn confirmation() -> AgentConfirm {
         let prepared = crate::action_exec::prepare(
             "com.example.github:write",
             "com.example.github",
@@ -4013,12 +4010,9 @@ mod tool_continuation_tests {
             SideEffect::Write,
             "digest",
         );
-        match crate::action_exec::run_or_confirm_opt(None, prepared, "Write").await {
-            crate::action_exec::Dispatch::AwaitConfirm(interaction) => {
-                crate::action_exec::to_agent_confirm(interaction)
-            }
-            _ => panic!("write must be withheld"),
-        }
+        crate::action_exec::to_agent_confirm(crate::action_exec::hold_test_confirmation(
+            prepared, "Write",
+        ))
     }
 
     #[tokio::test]
@@ -4049,7 +4043,7 @@ mod tool_continuation_tests {
                         let write = call.id == "write-original";
                         Box::pin(async move {
                             Some(if write {
-                                crate::capability::ToolResult::Confirm(confirmation().await)
+                                crate::capability::ToolResult::Confirm(confirmation())
                             } else {
                                 crate::capability::ToolResult::Text("Issue found".into())
                             })
@@ -4630,7 +4624,7 @@ mod tool_continuation_tests {
         for mode in [0, 1, 2] {
             let control = AgentRunControl::default();
             let (run, registration) = control.begin().unwrap();
-            let confirm = confirmation().await;
+            let confirm = confirmation();
             let token = confirm.token;
             run.publish_continuation(
                 token.clone(),
@@ -4677,7 +4671,7 @@ mod tool_continuation_tests {
             continuation_reply("Created issue 42".into(), Err("Model unavailable".into())).unwrap();
         assert!(failed.text.starts_with("Created issue 42"));
         assert!(failed.text.contains("remaining steps"));
-        let confirm = confirmation().await;
+        let confirm = confirmation();
         let token = confirm.token.clone();
         let next = continuation_reply(
             "Created issue 42".into(),

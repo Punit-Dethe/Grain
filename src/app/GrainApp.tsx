@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useEffect,
   useMemo,
   useRef,
@@ -25,9 +27,7 @@ import {
   routeUsesCompactGlobalRail,
   type AppRoute,
 } from "./navigation";
-import { SettingsPage } from "./pages/SettingsPage";
 import { ToolsPage } from "./pages/ToolsPage";
-import { MeetPage } from "./pages/MeetPage";
 import { ExtensionsPage } from "./pages/ExtensionsPage";
 import { HistoryCard, type HistoryViewMode } from "./history/HistoryCard";
 import {
@@ -44,6 +44,17 @@ import { UpdateNotice } from "@/components/UpdateNotice";
 import { QuickPanel } from "./quick-panel/QuickPanel";
 import "@fontsource-variable/ibm-plex-sans/wght.css";
 import "./app.css";
+
+const SettingsPage = lazy(() =>
+  import("./pages/SettingsPage").then(({ SettingsPage }) => ({
+    default: SettingsPage,
+  })),
+);
+const MeetPage = lazy(() =>
+  import("./pages/MeetPage").then(({ MeetPage }) => ({
+    default: MeetPage,
+  })),
+);
 
 /** ⌘ K on macOS, Ctrl K elsewhere — matches the platform's palette convention. */
 function quickPanelShortcutLabel(): string {
@@ -697,22 +708,30 @@ function NextShell() {
       <WindowChrome />
       <Sidebar route={route} onOpenQuickPanel={() => setQuickPanelOpen(true)} />
       <main className="main">
-        {route.page === "history" ? (
-          <HistorySettings variant="next" controller={history} />
-        ) : route.page === "meet" ? (
-          <MeetPage
-            meetingId={route.meeting ?? null}
-            settings={route.settings === true}
-          />
-        ) : route.page === "settings" ? (
-          <SettingsPage section={route.section} />
-        ) : route.page === "tools" ? (
-          <ToolsPage section={route.section} />
-        ) : route.page === "extensions" ? (
-          <ExtensionsPage />
-        ) : (
-          <OverviewPage history={history} />
-        )}
+        <Suspense
+          fallback={
+            <div className="startup-status" role="status">
+              {t("common.loading")}
+            </div>
+          }
+        >
+          {route.page === "history" ? (
+            <HistorySettings variant="next" controller={history} />
+          ) : route.page === "meet" ? (
+            <MeetPage
+              meetingId={route.meeting ?? null}
+              settings={route.settings === true}
+            />
+          ) : route.page === "settings" ? (
+            <SettingsPage section={route.section} />
+          ) : route.page === "tools" ? (
+            <ToolsPage section={route.section} />
+          ) : route.page === "extensions" ? (
+            <ExtensionsPage />
+          ) : (
+            <OverviewPage history={history} />
+          )}
+        </Suspense>
       </main>
       <QuickPanel
         open={quickPanelOpen}

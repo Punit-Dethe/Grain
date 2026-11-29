@@ -436,6 +436,7 @@ pub struct RecordingReadiness {
 }
 
 impl RecordingReadiness {
+    #[allow(dead_code, reason = "Grain uses cancellable recording readiness")] // [GRAIN]
     pub fn wait(self) -> bool {
         self.receiver.recv().is_ok()
     }
@@ -1214,6 +1215,7 @@ impl AudioRecordingManager {
     }
 
     /// Whether the last stopped recording's device sent only digital silence.
+    #[allow(dead_code, reason = "Grain owns microphone warning presentation")] // [GRAIN]
     pub fn last_input_silent(&self) -> bool {
         self.last_input_silent.load(Ordering::Acquire)
     }

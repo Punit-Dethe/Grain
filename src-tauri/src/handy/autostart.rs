@@ -33,11 +33,50 @@ pub fn apply_autostart(app: &AppHandle, enabled: bool) {
         manager.disable()
     };
     if let Err(e) = result {
+        // [GRAIN] auto-launch deletes a registry value on Windows. A missing
+        // value or key already satisfies a request to disable autostart.
+        #[cfg(windows)]
+        if !enabled && windows_autostart_is_missing(&e) {
+            return;
+        }
         log::warn!(
             "Failed to apply autostart setting (enabled={}): {}",
             enabled,
             e
         );
+    }
+}
+
+// [GRAIN] The plugin flattens the underlying I/O error to its display text.
+#[cfg(windows)]
+fn windows_autostart_is_missing(error: &tauri_plugin_autostart::Error) -> bool {
+    use tauri_plugin_autostart::Error;
+    use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+    let not_found = ERROR_FILE_NOT_FOUND.0 as i32;
+    match error {
+        Error::Io(error) => error.raw_os_error() == Some(not_found),
+        Error::Anyhow(message) => {
+            *message == std::io::Error::from_raw_os_error(not_found).to_string()
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::windows_autostart_is_missing;
+    use tauri_plugin_autostart::Error;
+    use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND};
+
+    #[test]
+    fn only_missing_registry_entries_count_as_already_disabled() {
+        for (code, is_missing) in [(ERROR_FILE_NOT_FOUND, true), (ERROR_ACCESS_DENIED, false)] {
+            let io = std::io::Error::from_raw_os_error(code.0 as i32);
+            assert_eq!(
+                windows_autostart_is_missing(&Error::Anyhow(io.to_string())),
+                is_missing
+            );
+            assert_eq!(windows_autostart_is_missing(&Error::Io(io)), is_missing);
+        }
     }
 }
 

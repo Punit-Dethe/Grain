@@ -126,10 +126,6 @@ fn stage_vc_runtime_dlls() {
             );
         }
     }
-    println!(
-        "cargo:warning=Staged {} VC++ runtime DLL(s) for app-local deployment",
-        copied.len()
-    );
 }
 
 /// Stage transcribe-cpp's shared runtime libraries into `transcribe-libs/` so the
@@ -230,20 +226,17 @@ fn stage_transcribe_runtime_libs() {
         }
     }
 
-    let mut copied = 0usize;
-    for &(name, src, _) in best.values() {
-        std::fs::copy(src, dest.join(name))
-            .unwrap_or_else(|e| panic!("copy {}: {e}", src.display()));
-        copied += 1;
-    }
-    if copied == 0 {
+    if best.is_empty() {
         panic!(
             "no transcribe-cpp runtime libraries found under {dirs:?}; a shared / \
              dynamic-backends build must ship them or the app registers zero \
              compute devices"
         );
     }
-    println!("cargo:warning=Staged {copied} transcribe-cpp runtime library file(s)");
+    for &(name, src, _) in best.values() {
+        std::fs::copy(src, dest.join(name))
+            .unwrap_or_else(|e| panic!("copy {}: {e}", src.display()));
+    }
 }
 
 /// Split a versioned ELF shared-library name into (stem, version depth):
@@ -339,12 +332,6 @@ fn generate_tray_translations() {
     out.push_str("    m\n});\n");
 
     fs::write(Path::new(&out_dir).join("tray_translations.rs"), out).unwrap();
-
-    println!(
-        "cargo:warning=Generated tray translations: {} languages, {} fields",
-        translations.len(),
-        fields.len()
-    );
 }
 
 fn camel_to_snake(s: &str) -> String {
@@ -430,16 +417,12 @@ fn build_apple_intelligence_bridge() {
     let has_foundation_models = framework_path.exists() && !force_stub && !command_line_tools_only;
 
     let source_file = if has_foundation_models {
-        println!("cargo:warning=Building with Apple Intelligence support.");
         REAL_SWIFT_FILE
     } else {
         // The SDK genuinely lacking FoundationModels is only one reason we build
-        // stubs — CLT-only detection and HANDY_FORCE_AI_STUB (each warned about
-        // above) also land here, and for those the framework does exist. Only
-        // claim it's "not found" when that's actually true.
-        if framework_path.exists() {
-            println!("cargo:warning=Building Apple Intelligence with stubs.");
-        } else {
+        // stubs. CLT-only builds report their own diagnostic, and an explicit
+        // HANDY_FORCE_AI_STUB opt-out needs no warning.
+        if !framework_path.exists() && !force_stub && !command_line_tools_only {
             println!("cargo:warning=Apple Intelligence SDK not found. Building with stubs.");
         }
         STUB_SWIFT_FILE

@@ -800,6 +800,7 @@ fn should_send_auto_submit(auto_submit: bool, paste_method: PasteMethod) -> bool
 
 /// Pastes `text` into the focused app. Call from a worker thread, never the main
 /// thread: it sleeps between steps (input injection hops via `with_enigo`).
+#[allow(dead_code, reason = "Grain uses the options-aware paste entry point")] // [GRAIN]
 pub fn paste(text: String, app_handle: AppHandle) -> Result<(), String> {
     paste_with_options(text, app_handle, false)
 }

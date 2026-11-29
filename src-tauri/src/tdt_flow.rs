@@ -85,6 +85,7 @@ pub(crate) struct TdtRunConfig {
 /// canonical meeting transcript. Never concatenate window text to build words.
 #[derive(Debug)]
 pub(crate) struct WindowEvidence {
+    #[cfg(test)]
     pub window: Window,
     pub transcript: transcribe_cpp::Transcript,
 }
@@ -251,7 +252,7 @@ impl TdtAccumulator {
 
     fn append_window(
         &mut self,
-        window: Window,
+        _window: Window,
         transcript: transcribe_cpp::Transcript,
     ) -> Result<(), String> {
         // Validate the entire batch before committing any of it.
@@ -265,7 +266,11 @@ impl TdtAccumulator {
             Planner::Fluid(_) => merge_tokens(&mut self.stable_tokens, &tokens),
         }
         if let Some(evidence) = &mut self.evidence {
-            evidence.push(WindowEvidence { window, transcript });
+            evidence.push(WindowEvidence {
+                #[cfg(test)]
+                window: _window,
+                transcript,
+            });
         }
         Ok(())
     }

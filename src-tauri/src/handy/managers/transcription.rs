@@ -736,6 +736,7 @@ impl TranscriptionManager {
     }
 
     /// Whether a live streaming run is currently in flight.
+    #[allow(dead_code, reason = "Grain checks capture mode through its coordinator")] // [GRAIN]
     pub fn is_streaming(&self) -> bool {
         self.stream_active.load(Ordering::Acquire)
     }
@@ -1691,6 +1692,7 @@ fn drain_until_finalize(rx: mpsc::Receiver<StreamCmd>) {
 /// library and compiles it when the system shader cache does not hold it yet
 /// (the first launch after an install or update), so the app calls this from
 /// a background thread instead of its startup path.
+#[allow(dead_code, reason = "Grain does not probe GPU devices during startup")] // [GRAIN]
 pub fn report_compute_devices(tm: &TranscriptionManager) {
     if transcribe_gpu_disabled_for_host() {
         warn!(

@@ -1068,6 +1068,13 @@ kbd,
   background: var(--bg-1);
 }
 
+.main > .startup-status {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+
 .page {
   position: absolute;
   inset: 0;

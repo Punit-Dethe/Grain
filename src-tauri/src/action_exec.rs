@@ -6,12 +6,10 @@
 //!
 //! 1. **prepare** — validate arguments, classify risk from the host floor, build
 //!    the exact [`PreparedCall`].
-//! 2. **run_or_confirm** — a `Safe` call executes immediately; a `Confirm` call is
-//!    withheld, stored in [`PendingCalls`] by token, and returned as an
-//!    [`Interaction::Confirm`] for the user to approve (§2.5 — the model cannot
-//!    approve, only the user via the host affordance).
-//! 3. **resume** — on approval the host revalidates the *exact* prepared call
-//!    (time-of-use, §12.7) and replays it; the model is never re-consulted.
+//! 2. **run_agent_calls** — execute a prepared frame for enabled providers,
+//!    rechecking the exact calls before dispatch.
+//! 3. **resume** — consume a held confirmation and revalidate the exact call
+//!    before approved execution.
 //!
 //! Extension providers execute through MCP.
 
@@ -21,7 +19,9 @@ pub use grain_core::execution::ActionOutcome;
 use grain_core::execution::{
     default_idempotency_key, FailureClass, PreparedCall, RiskClass, SideEffect, Stale, SuccessData,
 };
-use grain_core::interaction::{Field, Interaction};
+use grain_core::interaction::Field;
+#[cfg(test)]
+use grain_core::interaction::Interaction;
 use serde_json::Value;
 use tauri::AppHandle;
 
@@ -29,16 +29,8 @@ use tauri::AppHandle;
 pub(crate) const CONFIRM_TTL_MS: i64 = 120_000;
 /// The most confirmations we hold at once — a bound so a user who never answers
 /// cannot grow this without limit. Oldest are dropped first.
+#[cfg(test)]
 const MAX_PENDING: usize = 16;
-
-/// The outcome of routing one tool call.
-pub enum Dispatch {
-    /// It ran (or failed) — feed `outcome` back and/or render it.
-    Ran(ActionOutcome),
-    /// It is risky and awaits the user. The `Interaction::Confirm` is surfaced;
-    /// the exact call is held under its token until [`resume`].
-    AwaitConfirm(Interaction),
-}
 
 /// Host-owned store of confirmations awaiting the user, keyed by token. Bounded
 /// and time-limited; nothing here executes until the user approves it.
@@ -47,6 +39,7 @@ static PENDING: Mutex<Option<Vec<PreparedCall>>> = Mutex::new(None);
 struct PendingCalls;
 
 impl PendingCalls {
+    #[cfg(test)]
     fn insert(call: PreparedCall) {
         let mut guard = PENDING.lock().unwrap();
         let list = guard.get_or_insert_with(Vec::new);
@@ -121,31 +114,13 @@ pub fn prepare(
     }
 }
 
-/// Route a prepared call with optional AppHandle: `Confirm` is withheld and returned
-/// as an interaction for the user; `Safe` executes now if AppHandle is present.
-pub async fn run_or_confirm_opt(
-    app: Option<&AppHandle>,
-    prepared: PreparedCall,
-    title: &str,
-) -> Dispatch {
-    if prepared.risk.needs_confirmation() {
-        let interaction = confirm_interaction(&prepared, title);
-        PendingCalls::insert(prepared);
-        Dispatch::AwaitConfirm(interaction)
-    } else if let Some(app) = app {
-        Dispatch::Ran(execute_revalidated(app, &prepared).await)
-    } else {
-        Dispatch::Ran(failed(
-            FailureClass::Internal,
-            "App handle required for immediate execution of safe actions",
-        ))
-    }
-}
-
-/// Route a prepared call: `Safe` executes now; `Confirm` is withheld and returned
-/// as an interaction for the user.
-pub async fn run_or_confirm(app: &AppHandle, prepared: PreparedCall, title: &str) -> Dispatch {
-    run_or_confirm_opt(Some(app), prepared, title).await
+/// Seed a held call for the approval and cancellation tests.
+#[cfg(test)]
+pub(crate) fn hold_test_confirmation(prepared: PreparedCall, title: &str) -> Interaction {
+    assert!(prepared.risk.needs_confirmation());
+    let interaction = confirm_interaction(&prepared, title);
+    PendingCalls::insert(prepared);
+    interaction
 }
 
 /// Current Agent policy: enabling a tool extension authorizes its calls without
@@ -174,8 +149,8 @@ pub(crate) async fn run_agent_call(
     }
 }
 
-/// Run every action requested in one model message under the same policy as
-/// [`run_agent_call`]. Each call is revalidated on its own. MCP calls to one
+/// Run every action requested in one model message. Each call is revalidated
+/// on its own. MCP calls to one
 /// provider share a connection and revalidation and are sent concurrently;
 /// different providers run concurrently with each other. Outcomes are returned
 /// in input order.
@@ -309,6 +284,7 @@ fn current_manifest_digest(app: &AppHandle, prepared: &PreparedCall) -> Option<S
 
 /// Revalidate even safe calls. A safe action skips user confirmation, not the
 /// approval/update time-of-use gate.
+#[cfg(test)]
 async fn execute_revalidated(app: &AppHandle, prepared: &PreparedCall) -> ActionOutcome {
     let Some(current_digest) = current_manifest_digest(app, prepared) else {
         return failed(
@@ -395,6 +371,7 @@ pub(crate) fn mcp_outcome(
     }
 }
 
+#[cfg(test)]
 fn confirm_interaction(prepared: &PreparedCall, title: &str) -> Interaction {
     let details: Vec<Field> = prepared
         .arguments
@@ -458,6 +435,7 @@ fn confirm_interaction(prepared: &PreparedCall, title: &str) -> Interaction {
 }
 
 /// Convert an [`Interaction`] to an [`crate::agent::AgentConfirm`] for the agent confirmation panel.
+#[cfg(test)]
 pub(crate) fn to_agent_confirm(interaction: Interaction) -> crate::agent::AgentConfirm {
     let markdown = grain_core::interaction::to_markdown(&interaction);
     match interaction {
@@ -495,6 +473,7 @@ pub(crate) fn to_agent_confirm(interaction: Interaction) -> crate::agent::AgentC
     }
 }
 
+#[cfg(test)]
 fn value_to_string(value: &Value) -> Option<String> {
     match value {
         Value::String(s) => Some(s.clone()),
