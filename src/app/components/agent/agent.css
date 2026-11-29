@@ -57,14 +57,14 @@ html[data-window="agent-panel"] body {
   display: flex;
   flex-direction: column;
   width: min(300px, 100vw);
-  height: min(30px, 100vh);
+  height: min(24px, 100vh);
   margin-inline: auto;
   overflow: hidden;
   isolation: isolate;
   color: var(--agc-ink);
   background: var(--agc-bg);
   box-shadow: var(--notch-edge);
-  border-radius: 0 0 14px 14px;
+  border-radius: 0 0 12px 12px;
   transition:
     width var(--notch-grow) var(--notch-ease),
     height var(--notch-grow) var(--notch-ease),
@@ -235,7 +235,7 @@ html[data-window="agent-panel"] body {
 
 .agent-notch-header {
   box-sizing: border-box;
-  flex: 0 0 min(30px, 100vh);
+  flex: 0 0 min(24px, 100vh);
   min-width: 0;
   display: flex;
   align-items: center;

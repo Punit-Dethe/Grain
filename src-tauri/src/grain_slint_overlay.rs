@@ -463,7 +463,7 @@ pub fn emit_levels(levels: &[f32]) {
     send_if_running(HostMessage::MicLevel { amplitude });
 }
 
-/// Compute top-center primary-monitor bounds for the 300x30 Agent listening notch,
+/// Compute top-center primary-monitor bounds for the 300x24 Agent listening notch,
 /// matching `grain_notch_sliver.rs::measure` and `agent.rs::place_notch_at_text_scale`.
 pub fn agent_notch_placement(app: &AppHandle) -> Option<WindowPlacement> {
     let monitor = app.primary_monitor().ok().flatten()?;
@@ -478,7 +478,7 @@ pub fn agent_notch_placement(app: &AppHandle) -> Option<WindowPlacement> {
     {
         let zoom = scale * text_scale;
         let width = (300.0 * zoom).round().max(1.0) as u32;
-        let height = (30.0 * zoom).round().max(1.0) as u32;
+        let height = (24.0 * zoom).round().max(1.0) as u32;
         let x = area.position.x + (area.size.width as i32 - width as i32) / 2;
         let y = area.position.y;
         Some(WindowPlacement {
@@ -501,7 +501,7 @@ pub fn agent_notch_placement(app: &AppHandle) -> Option<WindowPlacement> {
             x: (logical_area_x + (logical_area_w - 300.0) / 2.0).round() as i32,
             y: logical_area_y.round() as i32,
             width: 300,
-            height: 30,
+            height: 24,
             dpi_scale: 1.0,
             text_scale: 1.0,
         })

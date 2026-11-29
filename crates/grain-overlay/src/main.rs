@@ -1119,10 +1119,9 @@ fn handle_host_message(
                     AgentNotchPhase::Working => "working",
                     AgentNotchPhase::Speaking => "speaking",
                 };
-                let label = match phase {
-                    AgentNotchPhase::Starting => st.strings.agent_starting.clone(),
-                    _ => st.strings.agent_listening.clone(),
-                };
+                // Always show "Listening…" across both Starting and Listening so
+                // the label never jumps mid-entrance.
+                let label = st.strings.agent_listening.clone();
                 ui.set_rtl(st.strings.rtl);
                 ui.set_agent_phase(SharedString::from(phase_str));
                 ui.set_agent_label(SharedString::from(label));
@@ -1968,12 +1967,12 @@ mod visual_tests {
         };
         let _working = render_case("5_working", 266, 50, &ui, &mut st);
 
-        // 6. Agent Listening Notch (300x30) — clean obsidian notch, no gradient,
+        // 6. Agent Listening Notch (300x24) — clean slim obsidian notch, no gradient,
         // with "Listening…" text and X icon optically vertically centered.
-        win.set_size(PhysicalSize::new(300 * 2, 30 * 2));
+        win.set_size(PhysicalSize::new(300 * 2, 24 * 2));
         win.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
         win.dispatch_event(WindowEvent::Resized {
-            size: LogicalSize::new(300.0, 30.0),
+            size: LogicalSize::new(300.0, 24.0),
         });
         st.agent_active = true;
         st.agent_generation = 42;
@@ -1983,15 +1982,15 @@ mod visual_tests {
         ui.set_agent_label(SharedString::from("Listening…"));
         ui.set_agent_expanded(true);
         std::thread::sleep(Duration::from_millis(460));
-        let notch = render_frame(Some("6_agent_listening"), 300, 30, &mut st);
-        assert_eq!(notch[300 * 29].0 >> 24, 0, "bottom-left corner must be rounded transparent");
+        let notch = render_frame(Some("6_agent_listening"), 300, 24, &mut st);
+        assert_eq!(notch[300 * 23].0 >> 24, 0, "bottom-left corner must be rounded transparent");
         assert!(notch[150].0 >> 24 > 200, "top-center must be fused opaque");
 
-        // Compute vertical centroid of bright foreground pixels for text (x=10..120) and X (x=255..292).
+        // Compute vertical centroid of bright foreground pixels for text (x=10..120) and X (x=265..295).
         let centroid_y = |x0: usize, x1: usize| -> f32 {
             let mut sum_y = 0.0_f32;
             let mut sum_w = 0.0_f32;
-            for y in 2..28 {
+            for y in 2..22 {
                 for x in x0..x1 {
                     let p = notch[y * 300 + x].0;
                     let r = ((p >> 16) & 0xff) as f32;
@@ -2008,14 +2007,14 @@ mod visual_tests {
             sum_y / sum_w
         };
         let text_cy = centroid_y(10, 120);
-        let close_cy = centroid_y(255, 292);
+        let close_cy = centroid_y(265, 295);
         assert!(
-            (text_cy - 14.5).abs() <= 1.6,
-            "Listening label should be vertically centered (~14.5px), got {text_cy:.2}"
+            (text_cy - 11.5).abs() <= 1.5,
+            "Listening label should be vertically centered (~11.5px), got {text_cy:.2}"
         );
         assert!(
-            (close_cy - 14.5).abs() <= 1.2,
-            "Close X icon should be vertically centered (~14.5px), got {close_cy:.2}"
+            (close_cy - 11.5).abs() <= 1.2,
+            "Close X icon should be vertically centered (~11.5px), got {close_cy:.2}"
         );
     }
 }

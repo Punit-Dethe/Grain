@@ -681,8 +681,8 @@ export component OverlayWindow inherits Window {
             || root.agent-phase == "speaking"
             || root.agent-phase == "closing";
         property <length> target-w: is-sliver ? 120px : min(300px, max(120px, root.width));
-        property <length> target-h: (is-sliver ? 6px : min(30px, max(6px, root.height))) + 1px;
-        property <length> target-r: is-sliver ? 6px : 14px;
+        property <length> target-h: (is-sliver ? 6px : min(24px, max(6px, root.height))) + 1px;
+        property <length> target-r: is-sliver ? 6px : 12px;
 
         width: target-w;
         height: target-h;
@@ -740,46 +740,46 @@ export component OverlayWindow inherits Window {
             clicked => { root.agent-open-clicked(); }
         }
 
-        // Compact header row (29px visible interior above the 1px bottom hairline).
+        // Compact header row (23px visible interior above the 1px bottom hairline).
         Rectangle {
             x: 0px;
             y: 1px;
             width: parent.width;
-            height: 29px;
+            height: 23px;
             background: transparent;
             opacity: is-sliver ? 0.0 : 1.0;
             animate opacity { duration: 180ms; easing: ease; }
 
             Text {
-                x: 13px;
+                x: 12px;
                 // Optical center: compensate Segoe UI's top accent leading so cap-height
                 // aligns dead-center with the notch and the X icon.
                 y: (parent.height - self.preferred-height) / 2 - 1px;
-                width: max(0px, parent.width - 54px);
+                width: max(0px, parent.width - 46px);
                 height: self.preferred-height;
                 text: root.agent-label;
                 color: #f4f3f8;
-                font-size: 12.5px;
+                font-size: 12px;
                 font-weight: 550;
                 horizontal-alignment: root.rtl ? right : left;
                 overflow: elide;
             }
 
-            // Close / cancel button (24x24 circle, optically centered inside the 29px interior).
+            // Close / cancel button (20x20 circle, optically centered inside the 23px interior).
             Rectangle {
-                x: parent.width - 13px - 24px;
+                x: parent.width - 10px - 20px;
                 y: (parent.height - self.height) / 2;
-                width: 24px;
-                height: 24px;
-                border-radius: 12px;
+                width: 20px;
+                height: 20px;
+                border-radius: 10px;
                 background: cancel-ta.has-hover ? #ffffff18 : transparent;
                 animate background { duration: 140ms; easing: ease; }
 
                 Path {
-                    x: 5px;
-                    y: 5px;
-                    width: 14px;
-                    height: 14px;
+                    x: 4px;
+                    y: 4px;
+                    width: 12px;
+                    height: 12px;
                     viewbox-x: 0;
                     viewbox-y: 0;
                     viewbox-width: 24;

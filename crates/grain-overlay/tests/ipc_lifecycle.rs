@@ -132,7 +132,7 @@ fn worker_handles_full_dictation_and_offer_lifecycle_and_exits_cleanly() {
         x: 810,
         y: 0,
         width: 300,
-        height: 30,
+        height: 24,
         dpi_scale: 1.0,
         text_scale: 1.0,
     };

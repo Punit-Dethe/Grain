@@ -49,7 +49,7 @@ const AGENT_LLM_TIMEOUT: Duration = Duration::from_secs(120);
 /// stays 600x360 — so the transparent rest never eats clicks (Windows).
 const NOTCH_REPLY: (f64, f64) = (760.0, 620.0);
 /// The compact shell, in CSS px (`.agent-notch` in agent.css).
-const NOTCH_COMPACT: (f64, f64) = (300.0, 30.0);
+const NOTCH_COMPACT: (f64, f64) = (300.0, 24.0);
 /// The shell's CSS expansion (`--notch-grow` in agent.css) plus a frame.
 /// Native window work waits for it: any restyle mid-growth re-presents WebView2.
 const NOTCH_GROW: Duration = Duration::from_millis(460);

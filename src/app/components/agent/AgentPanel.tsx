@@ -1369,9 +1369,7 @@ export function AgentPanel() {
                     {t(
                       capture?.speaking
                         ? "agent.notchSpeaking"
-                        : capture?.listening
-                          ? "agent.notchListening"
-                          : "agent.notchStarting",
+                        : "agent.notchListening",
                     )}
                   </span>
                 )}
