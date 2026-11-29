@@ -556,8 +556,6 @@ fn show_overlay_state_on_main(app_handle: &AppHandle, state: &str) {
     // [GRAIN] Grain-owned presentations supply their own bounds.
     let (width, height) = crate::grain_overlay::confirmation_dimensions(state)
         .unwrap_or_else(|| overlay_dimensions(state));
-    // [GRAIN] The overlay WebView exists only while in use; build it here.
-    crate::grain_overlay::ensure_window(app_handle);
     if let Some(overlay_window) = app_handle.get_webview_window("recording_overlay") {
         // Invalidate any delayed hide still in flight from a previous session
         // (see `hide_recording_overlay`).

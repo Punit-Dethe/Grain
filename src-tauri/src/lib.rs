@@ -482,8 +482,8 @@ fn initialize_core_logic(app_handle: &AppHandle) {
         settings::get_settings(&app_handle).overlay_style != settings::OverlayStyle::None,
     );
     // [GRAIN] The overlay WebView is built on first use and released when idle
-    // (grain_overlay::ensure_window / hide_overlay). macOS keeps upstream's resident
-    // NSPanel, which is not safe to destroy and rebuild.
+    // (grain_overlay::ensure_window). macOS keeps upstream's resident NSPanel,
+    // which is not safe to destroy and rebuild.
     #[cfg(target_os = "macos")]
     overlay::create_recording_overlay(&app_handle);
     // [GRAIN] One shared reqwest::Client for outbound AI text requests.
@@ -678,8 +678,8 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     // Shared recording overlay is created once during main-thread setup.
 }
 
-/// Async: the main window may need building, and building a window inside a
-/// sync command deadlocks on Windows.
+/// [GRAIN] Async: the main window may need building, and building a window
+/// inside a sync command deadlocks on Windows.
 #[tauri::command]
 #[specta::specta]
 async fn show_main_window_command(app: AppHandle) -> Result<(), String> {
@@ -1320,6 +1320,7 @@ pub fn run(cli_args: CliArgs) {
             Ok(())
         })
         .on_window_event(|window, event| match event {
+            // [GRAIN] No `api`: the main window is destroyed, never kept hidden.
             tauri::WindowEvent::CloseRequested { .. } => {
                 // [GRAIN] The Agent notch owns its transient shortcuts while
                 // recording, working or showing a reply.
