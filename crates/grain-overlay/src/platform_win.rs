@@ -16,18 +16,18 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ptr;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use slint::platform::software_renderer::{
-    MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType, TargetPixel,
+    PremultipliedRgbaColor, RepaintBufferType, SoftwareRenderer, TargetPixel,
 };
 use slint::platform::{
     EventLoopProxy, Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
 };
-use slint::{LogicalPosition, PhysicalPosition, PhysicalSize, WindowPosition, WindowSize};
+use slint::{LogicalPosition, PhysicalPosition, PhysicalSize, Window, WindowPosition, WindowSize};
 
 use windows_sys::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -223,7 +223,10 @@ impl EventLoopProxy for WinEventLoopProxy {
 }
 
 struct LayeredWindowAdapter {
-    inner: Rc<MinimalSoftwareWindow>,
+    window: Window,
+    renderer: SoftwareRenderer,
+    needs_redraw: Cell<bool>,
+    size: Cell<PhysicalSize>,
     hwnd: HWND,
     pos: Cell<PhysicalPosition>,
     visible: Cell<bool>,
@@ -239,10 +242,11 @@ thread_local! {
 
 impl LayeredWindowAdapter {
     fn new(hwnd: HWND) -> Rc<Self> {
-        let inner = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
-        inner.set_size(PhysicalSize::new(266, 50));
-        Rc::new(Self {
-            inner,
+        let adapter = Rc::new_cyclic(|w: &Weak<Self>| Self {
+            window: Window::new(w.clone()),
+            renderer: SoftwareRenderer::new_with_repaint_buffer_type(RepaintBufferType::NewBuffer),
+            needs_redraw: Cell::new(true),
+            size: Cell::new(PhysicalSize::new(266, 50)),
             hwnd,
             pos: Cell::new(PhysicalPosition::new(0, 0)),
             visible: Cell::new(false),
@@ -250,17 +254,24 @@ impl LayeredWindowAdapter {
             pointer_cursor: Cell::new(false),
             tracking_mouse: Cell::new(false),
             surface: RefCell::new(None),
-        })
+        });
+        adapter.window.dispatch_event(WindowEvent::Resized {
+            size: slint::LogicalSize::new(266.0, 50.0),
+        });
+        adapter
     }
 
     fn set_scale_factor(&self, scale: f32) {
         let s = scale.clamp(0.5, 4.0);
         if (self.scale_factor.get() - s).abs() > 0.001 {
             self.scale_factor.set(s);
-            self.inner
-                .window()
+            self.window
                 .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: s });
-            self.inner.window().request_redraw();
+            let phys = self.size.get();
+            self.window.dispatch_event(WindowEvent::Resized {
+                size: WindowSize::Physical(phys).to_logical(s),
+            });
+            self.needs_redraw.set(true);
         }
     }
 
@@ -268,12 +279,9 @@ impl LayeredWindowAdapter {
         if !self.visible.get() {
             return;
         }
-        let size = self.inner.size();
+        let size = self.size.get();
         if size.width == 0 || size.height == 0 {
             return;
-        }
-        if force {
-            self.inner.window().request_redraw();
         }
         let mut surface_slot = self.surface.borrow_mut();
         let resized = surface_slot
@@ -281,53 +289,53 @@ impl LayeredWindowAdapter {
             .is_none_or(|s| s.width != size.width || s.height != size.height);
         if resized {
             *surface_slot = DibSurface::new(size.width, size.height);
-            self.inner.window().request_redraw();
+            self.needs_redraw.set(true);
         }
         let Some(surface) = surface_slot.as_mut() else {
             return;
         };
 
-        let mut drew = false;
-        self.inner.draw_if_needed(|renderer| {
-            // Clear to transparent on fresh/resized buffers (or always for safe
-            // alpha compositing with animated rounded shapes and fade masks).
-            let stride = surface.width as usize;
-            let pixels = surface.pixels_mut();
-            pixels.fill(BgraPixel(0));
-            renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
-            renderer.render(pixels, stride);
-            drew = true;
-        });
+        let should_draw = force || self.needs_redraw.replace(false);
+        if !should_draw {
+            return;
+        }
 
-        if drew || force {
-            let pos = self.pos.get();
-            let dst_pt = POINT { x: pos.x, y: pos.y };
-            let src_pt = POINT { x: 0, y: 0 };
-            let win_size = SIZE {
-                cx: surface.width as i32,
-                cy: surface.height as i32,
-            };
-            let blend = BLENDFUNCTION {
-                BlendOp: AC_SRC_OVER as u8,
-                BlendFlags: 0,
-                SourceConstantAlpha: 255,
-                AlphaFormat: AC_SRC_ALPHA as u8,
-            };
-            unsafe {
-                let screen_dc = GetDC(ptr::null_mut());
-                UpdateLayeredWindow(
-                    self.hwnd,
-                    screen_dc,
-                    &dst_pt,
-                    &win_size,
-                    surface.mem_dc,
-                    &src_pt,
-                    0 as COLORREF,
-                    &blend,
-                    ULW_ALPHA,
-                );
-                ReleaseDC(ptr::null_mut(), screen_dc);
-            }
+        // Clear to fully transparent premultiplied black before rendering so
+        // rounded corners, fade masks, and hover animations composite cleanly.
+        let stride = surface.width as usize;
+        let pixels = surface.pixels_mut();
+        pixels.fill(BgraPixel(0));
+        self.renderer
+            .set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+        self.renderer.render(pixels, stride);
+
+        let pos = self.pos.get();
+        let dst_pt = POINT { x: pos.x, y: pos.y };
+        let src_pt = POINT { x: 0, y: 0 };
+        let win_size = SIZE {
+            cx: surface.width as i32,
+            cy: surface.height as i32,
+        };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        unsafe {
+            let screen_dc = GetDC(ptr::null_mut());
+            UpdateLayeredWindow(
+                self.hwnd,
+                screen_dc,
+                &dst_pt,
+                &win_size,
+                surface.mem_dc,
+                &src_pt,
+                0 as COLORREF,
+                &blend,
+                ULW_ALPHA,
+            );
+            ReleaseDC(ptr::null_mut(), screen_dc);
         }
     }
 
@@ -341,22 +349,26 @@ impl LayeredWindowAdapter {
 
 impl WindowAdapter for LayeredWindowAdapter {
     fn window(&self) -> &slint::Window {
-        self.inner.window()
+        &self.window
     }
 
     fn renderer(&self) -> &dyn slint::platform::Renderer {
-        self.inner.renderer()
+        &self.renderer
     }
 
     fn size(&self) -> PhysicalSize {
-        self.inner.size()
+        self.size.get()
     }
 
     fn set_size(&self, size: WindowSize) {
         let sf = self.scale_factor.get();
         let phys = size.to_physical(sf);
-        if phys != self.inner.size() {
-            self.inner.set_size(WindowSize::Physical(phys));
+        if phys != self.size.get() {
+            self.size.set(phys);
+            let logical = size.to_logical(sf);
+            self.window
+                .dispatch_event(WindowEvent::Resized { size: logical });
+            self.needs_redraw.set(true);
         }
     }
 
@@ -413,7 +425,7 @@ impl WindowAdapter for LayeredWindowAdapter {
     }
 
     fn request_redraw(&self) {
-        self.inner.request_redraw();
+        self.needs_redraw.set(true);
     }
 
     fn update_window_properties(&self, properties: slint::platform::WindowProperties<'_>) {
@@ -453,8 +465,7 @@ unsafe extern "system" fn wnd_proc(
                     }
                     let pos = adapter.pointer_pos(lparam);
                     adapter
-                        .inner
-                        .window()
+                        .window
                         .dispatch_event(WindowEvent::PointerMoved { position: pos });
                 }
             });
@@ -465,8 +476,7 @@ unsafe extern "system" fn wnd_proc(
                 if let Some(adapter) = slot.borrow().as_ref() {
                     adapter.tracking_mouse.set(false);
                     adapter
-                        .inner
-                        .window()
+                        .window
                         .dispatch_event(WindowEvent::PointerExited);
                 }
             });
@@ -477,8 +487,7 @@ unsafe extern "system" fn wnd_proc(
                 if let Some(adapter) = slot.borrow().as_ref() {
                     let pos = adapter.pointer_pos(lparam);
                     adapter
-                        .inner
-                        .window()
+                        .window
                         .dispatch_event(WindowEvent::PointerPressed {
                             position: pos,
                             button: PointerEventButton::Left,
@@ -492,8 +501,7 @@ unsafe extern "system" fn wnd_proc(
                 if let Some(adapter) = slot.borrow().as_ref() {
                     let pos = adapter.pointer_pos(lparam);
                     adapter
-                        .inner
-                        .window()
+                        .window
                         .dispatch_event(WindowEvent::PointerReleased {
                             position: pos,
                             button: PointerEventButton::Left,
@@ -656,7 +664,7 @@ impl Platform for WinLayeredPlatform {
             let animating = ACTIVE_ADAPTER.with(|slot| {
                 slot.borrow()
                     .as_ref()
-                    .is_some_and(|a| a.visible.get() && a.inner.window().has_active_animations())
+                    .is_some_and(|a| a.visible.get() && a.window.has_active_animations())
             });
             let timer_wait = slint::platform::duration_until_next_timer_update()
                 .map(|d| d.as_millis().clamp(1, u32::MAX as u128) as u32);
