@@ -3,6 +3,7 @@ fn main() {
     build_apple_intelligence_bridge();
 
     generate_tray_translations();
+    generate_overlay_translations(); // [GRAIN] native Slint dictation overlay strings
 
     // Linux ships transcribe-cpp as a shared libtranscribe + loadable ggml
     // backend modules (the `dynamic-backends` posture in Cargo.toml). Bake an
@@ -342,6 +343,107 @@ fn generate_tray_translations() {
     out.push_str("    m\n});\n");
 
     fs::write(Path::new(&out_dir).join("tray_translations.rs"), out).unwrap();
+}
+
+/// [GRAIN] Generate localized strings for the native Slint dictation overlay
+/// from the same `src/app/i18n/locales/*/translation.json` files.
+fn generate_overlay_translations() {
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::path::Path;
+
+    let out_dir = std::env::var("OUT_DIR").unwrap();
+    let locales_dir = Path::new("../src/app/i18n/locales");
+
+    const KEYS: [(&str, &str, &str); 11] = [
+        ("transcribing", "overlay", "transcribing"),
+        ("processing", "overlay", "processing"),
+        ("loading_model", "handySync", "loadingModel"),
+        ("clipboard_title", "clipboardOffer", "title"),
+        ("clipboard_accept", "clipboardOffer", "accept"),
+        ("clipboard_decline", "clipboardOffer", "decline"),
+        ("clipboard_error", "clipboardOffer", "error"),
+        ("dictionary_title", "dictionarySuggestion", "title"),
+        ("dictionary_accept", "dictionarySuggestion", "accept"),
+        ("dictionary_dismiss", "dictionarySuggestion", "dismiss"),
+        ("dictionary_error", "dictionarySuggestion", "error"),
+    ];
+
+    let mut per_lang: BTreeMap<String, BTreeMap<&str, String>> = BTreeMap::new();
+    for entry in fs::read_dir(locales_dir).unwrap().flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let lang = path.file_name().unwrap().to_str().unwrap().to_string();
+        let json_path = path.join("translation.json");
+        let Ok(content) = fs::read_to_string(&json_path) else {
+            continue;
+        };
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&content) else {
+            continue;
+        };
+        let mut map = BTreeMap::new();
+        for (field, section, key) in KEYS {
+            if let Some(val) = parsed
+                .get(section)
+                .and_then(|s| s.get(key))
+                .and_then(|v| v.as_str())
+            {
+                map.insert(field, val.to_string());
+            }
+        }
+        per_lang.insert(lang, map);
+    }
+
+    let en = per_lang
+        .get("en")
+        .expect("English locale must exist for overlay translations")
+        .clone();
+
+    let mut out = String::from(
+        "// Auto-generated from src/app/i18n/locales/*/translation.json - do not edit\n\n\
+         pub fn overlay_strings_for_locale(locale: &str) -> grain_overlay::protocol::OverlayStrings {\n\
+             let norm = locale.to_lowercase().replace('_', \"-\");\n\
+             let lang = norm.split('-').next().unwrap_or(\"en\");\n\
+             let rtl = matches!(lang, \"ar\" | \"fa\" | \"he\" | \"iw\" | \"ur\");\n\
+             match norm.as_str() {\n",
+    );
+
+    // Emit exact matches (lowercase normalized), falling back to base language, then English.
+    let emit_arm = |buf: &mut String, pattern: &str, values: &BTreeMap<&str, String>| {
+        buf.push_str(&format!(
+            "                 {pattern} => grain_overlay::protocol::OverlayStrings {{\n"
+        ));
+        for (field, _, _) in KEYS {
+            let val = values
+                .get(field)
+                .or_else(|| en.get(field))
+                .map(String::as_str)
+                .unwrap_or("");
+            buf.push_str(&format!(
+                "                     {field}: \"{}\".into(),\n",
+                escape_string(val)
+            ));
+        }
+        buf.push_str("                     rtl,\n                 },\n");
+    };
+
+    for (code, values) in &per_lang {
+        let lower = code.to_lowercase().replace('_', "-");
+        emit_arm(&mut out, &format!("\"{lower}\""), values);
+    }
+    out.push_str("                 _ => match lang {\n");
+    for (code, values) in &per_lang {
+        if !code.contains('-') && !code.contains('_') && code != "en" {
+            let lower = code.to_lowercase();
+            emit_arm(&mut out, &format!("\"{lower}\""), values);
+        }
+    }
+    emit_arm(&mut out, "_", &en);
+    out.push_str("                 },\n             }\n         }\n");
+
+    fs::write(Path::new(&out_dir).join("overlay_translations.rs"), out).unwrap();
 }
 
 fn camel_to_snake(s: &str) -> String {

@@ -1,0 +1,680 @@
+//! Ultra-low-RAM Windows Slint platform backed by `SoftwareRenderer` +
+//! Win32 `UpdateLayeredWindow`.
+//!
+//! Why this exists:
+//! - Slint's `winit` + `softbuffer` backend calls GDI `BitBlt(..., SRCCOPY)` on
+//!   Windows, which strips per-pixel alpha and renders opaque black corners.
+//! - Slint's `winit` + `femtovg` backend loads the GPU OpenGL driver into the
+//!   process (~30–50 MB Private Working Set).
+//! - Presenting Slint's pure-Rust `SoftwareRenderer` premultiplied BGRA pixels
+//!   directly through `UpdateLayeredWindow` (`ULW_ALPHA | AC_SRC_ALPHA`) gives
+//!   pixel-perfect transparency, native click-through on alpha=0 pixels,
+//!   non-activating topmost behavior, and ~2–3 MB total RAM.
+
+#![cfg(windows)]
+
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::ptr;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use slint::platform::software_renderer::{
+    MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType, TargetPixel,
+};
+use slint::platform::{
+    EventLoopProxy, Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
+};
+use slint::{LogicalPosition, PhysicalPosition, PhysicalSize, WindowPosition, WindowSize};
+
+use windows_sys::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
+    AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
+    HBITMAP, HDC, HGDIOBJ,
+};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, KillTimer, LoadCursorW,
+    MsgWaitForMultipleObjects, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
+    SetCursor, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow,
+    CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MSG, PM_REMOVE,
+    QS_ALLINPUT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
+    WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_QUIT, WM_SETCURSOR,
+    WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
+};
+
+const WM_SLINT_WAKE: u32 = WM_APP + 1;
+const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
+const WAKE_TIMER_ID: usize = 1;
+const INFINITE_MS: u32 = 0xFFFF_FFFF;
+
+/// Premultiplied BGRA pixel matching Win32 32-bit top-down DIB + `AC_SRC_ALPHA`.
+#[repr(transparent)]
+#[derive(Copy, Clone, Default)]
+struct BgraPixel(u32);
+
+impl From<BgraPixel> for PremultipliedRgbaColor {
+    #[inline]
+    fn from(p: BgraPixel) -> Self {
+        let v = p.0;
+        PremultipliedRgbaColor {
+            alpha: (v >> 24) as u8,
+            red: (v >> 16) as u8,
+            green: (v >> 8) as u8,
+            blue: v as u8,
+        }
+    }
+}
+
+impl From<PremultipliedRgbaColor> for BgraPixel {
+    #[inline]
+    fn from(c: PremultipliedRgbaColor) -> Self {
+        Self(
+            ((c.alpha as u32) << 24)
+                | ((c.red as u32) << 16)
+                | ((c.green as u32) << 8)
+                | (c.blue as u32),
+        )
+    }
+}
+
+impl TargetPixel for BgraPixel {
+    #[inline]
+    fn blend(&mut self, color: PremultipliedRgbaColor) {
+        let mut x = PremultipliedRgbaColor::from(*self);
+        x.blend(color);
+        *self = x.into();
+    }
+
+    #[inline]
+    fn from_rgb(r: u8, g: u8, b: u8) -> Self {
+        Self(0xff00_0000 | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32))
+    }
+
+    #[inline]
+    fn background() -> Self {
+        Self(0)
+    }
+}
+
+struct DibSurface {
+    mem_dc: HDC,
+    bitmap: HBITMAP,
+    old_obj: HGDIOBJ,
+    bits: *mut BgraPixel,
+    width: u32,
+    height: u32,
+}
+
+impl DibSurface {
+    fn new(width: u32, height: u32) -> Option<Self> {
+        let w = width.max(1);
+        let h = height.max(1);
+        unsafe {
+            let screen_dc = GetDC(ptr::null_mut());
+            let mem_dc = CreateCompatibleDC(screen_dc);
+            ReleaseDC(ptr::null_mut(), screen_dc);
+            if mem_dc.is_null() {
+                return None;
+            }
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w as i32,
+                    // Negative height = top-down DIB matching Slint's row order.
+                    biHeight: -(h as i32),
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    biSizeImage: 0,
+                    biXPelsPerMeter: 0,
+                    biYPelsPerMeter: 0,
+                    biClrUsed: 0,
+                    biClrImportant: 0,
+                },
+                bmiColors: [std::mem::zeroed()],
+            };
+            let mut bits_ptr: *mut core::ffi::c_void = ptr::null_mut();
+            let bitmap = CreateDIBSection(
+                mem_dc,
+                &bmi,
+                DIB_RGB_COLORS,
+                &mut bits_ptr,
+                ptr::null_mut(),
+                0,
+            );
+            if bitmap.is_null() || bits_ptr.is_null() {
+                DeleteDC(mem_dc);
+                return None;
+            }
+            let old_obj = SelectObject(mem_dc, bitmap as HGDIOBJ);
+            Some(Self {
+                mem_dc,
+                bitmap,
+                old_obj,
+                bits: bits_ptr as *mut BgraPixel,
+                width: w,
+                height: h,
+            })
+        }
+    }
+
+    fn pixels_mut(&mut self) -> &mut [BgraPixel] {
+        unsafe { std::slice::from_raw_parts_mut(self.bits, (self.width * self.height) as usize) }
+    }
+}
+
+impl Drop for DibSurface {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.mem_dc, self.old_obj);
+            DeleteObject(self.bitmap as HGDIOBJ);
+            DeleteDC(self.mem_dc);
+        }
+    }
+}
+
+struct SharedQueue {
+    tasks: Mutex<VecDeque<Box<dyn FnOnce() + Send>>>,
+    hwnd: AtomicIsize,
+    quit: AtomicBool,
+}
+
+impl SharedQueue {
+    fn wake(&self) {
+        let h = self.hwnd.load(Ordering::Acquire);
+        if h != 0 {
+            unsafe {
+                PostMessageW(h as HWND, WM_SLINT_WAKE, 0, 0);
+            }
+        }
+    }
+}
+
+struct WinEventLoopProxy {
+    queue: Arc<SharedQueue>,
+}
+
+impl EventLoopProxy for WinEventLoopProxy {
+    fn quit_event_loop(&self) -> Result<(), slint::EventLoopError> {
+        self.queue.quit.store(true, Ordering::Release);
+        self.queue.wake();
+        Ok(())
+    }
+
+    fn invoke_from_event_loop(
+        &self,
+        event: Box<dyn FnOnce() + Send>,
+    ) -> Result<(), slint::EventLoopError> {
+        self.queue.tasks.lock().unwrap().push_back(event);
+        self.queue.wake();
+        Ok(())
+    }
+}
+
+struct LayeredWindowAdapter {
+    inner: Rc<MinimalSoftwareWindow>,
+    hwnd: HWND,
+    pos: Cell<PhysicalPosition>,
+    visible: Cell<bool>,
+    scale_factor: Cell<f32>,
+    pointer_cursor: Cell<bool>,
+    tracking_mouse: Cell<bool>,
+    surface: RefCell<Option<DibSurface>>,
+}
+
+thread_local! {
+    static ACTIVE_ADAPTER: RefCell<Option<Rc<LayeredWindowAdapter>>> = const { RefCell::new(None) };
+}
+
+impl LayeredWindowAdapter {
+    fn new(hwnd: HWND) -> Rc<Self> {
+        let inner = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+        inner.set_size(PhysicalSize::new(266, 50));
+        Rc::new(Self {
+            inner,
+            hwnd,
+            pos: Cell::new(PhysicalPosition::new(0, 0)),
+            visible: Cell::new(false),
+            scale_factor: Cell::new(1.0),
+            pointer_cursor: Cell::new(false),
+            tracking_mouse: Cell::new(false),
+            surface: RefCell::new(None),
+        })
+    }
+
+    fn set_scale_factor(&self, scale: f32) {
+        let s = scale.clamp(0.5, 4.0);
+        if (self.scale_factor.get() - s).abs() > 0.001 {
+            self.scale_factor.set(s);
+            self.inner
+                .window()
+                .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: s });
+            self.inner.window().request_redraw();
+        }
+    }
+
+    fn redraw_if_needed(&self, force: bool) {
+        if !self.visible.get() {
+            return;
+        }
+        let size = self.inner.size();
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
+        if force {
+            self.inner.window().request_redraw();
+        }
+        let mut surface_slot = self.surface.borrow_mut();
+        let resized = surface_slot
+            .as_ref()
+            .is_none_or(|s| s.width != size.width || s.height != size.height);
+        if resized {
+            *surface_slot = DibSurface::new(size.width, size.height);
+            self.inner.window().request_redraw();
+        }
+        let Some(surface) = surface_slot.as_mut() else {
+            return;
+        };
+
+        let mut drew = false;
+        self.inner.draw_if_needed(|renderer| {
+            // Clear to transparent on fresh/resized buffers (or always for safe
+            // alpha compositing with animated rounded shapes and fade masks).
+            let stride = surface.width as usize;
+            let pixels = surface.pixels_mut();
+            pixels.fill(BgraPixel(0));
+            renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+            renderer.render(pixels, stride);
+            drew = true;
+        });
+
+        if drew || force {
+            let pos = self.pos.get();
+            let dst_pt = POINT { x: pos.x, y: pos.y };
+            let src_pt = POINT { x: 0, y: 0 };
+            let win_size = SIZE {
+                cx: surface.width as i32,
+                cy: surface.height as i32,
+            };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            unsafe {
+                let screen_dc = GetDC(ptr::null_mut());
+                UpdateLayeredWindow(
+                    self.hwnd,
+                    screen_dc,
+                    &dst_pt,
+                    &win_size,
+                    surface.mem_dc,
+                    &src_pt,
+                    0 as COLORREF,
+                    &blend,
+                    ULW_ALPHA,
+                );
+                ReleaseDC(ptr::null_mut(), screen_dc);
+            }
+        }
+    }
+
+    fn pointer_pos(&self, lparam: LPARAM) -> LogicalPosition {
+        let px = (lparam & 0xffff) as i16 as f32;
+        let py = ((lparam >> 16) & 0xffff) as i16 as f32;
+        let scale = self.scale_factor.get().max(0.5);
+        LogicalPosition::new(px / scale, py / scale)
+    }
+}
+
+impl WindowAdapter for LayeredWindowAdapter {
+    fn window(&self) -> &slint::Window {
+        self.inner.window()
+    }
+
+    fn renderer(&self) -> &dyn slint::platform::Renderer {
+        self.inner.renderer()
+    }
+
+    fn size(&self) -> PhysicalSize {
+        self.inner.size()
+    }
+
+    fn set_size(&self, size: WindowSize) {
+        let sf = self.scale_factor.get();
+        let phys = size.to_physical(sf);
+        if phys != self.inner.size() {
+            self.inner.set_size(WindowSize::Physical(phys));
+        }
+    }
+
+    fn position(&self) -> Option<PhysicalPosition> {
+        Some(self.pos.get())
+    }
+
+    fn set_position(&self, position: WindowPosition) {
+        let sf = self.scale_factor.get();
+        let phys = position.to_physical(sf);
+        self.pos.set(phys);
+        if self.visible.get() {
+            unsafe {
+                SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    phys.x,
+                    phys.y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+
+    fn set_visible(&self, visible: bool) -> Result<(), PlatformError> {
+        self.visible.set(visible);
+        if visible {
+            // Paint the first frame BEFORE revealing the layered window so
+            // there is zero blank flash on show.
+            self.redraw_if_needed(true);
+            unsafe {
+                ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        } else {
+            unsafe {
+                ShowWindow(self.hwnd, SW_HIDE);
+            }
+            // Release pixel buffer while hidden to minimize idle RAM.
+            *self.surface.borrow_mut() = None;
+            self.tracking_mouse.set(false);
+        }
+        Ok(())
+    }
+
+    fn request_redraw(&self) {
+        self.inner.request_redraw();
+    }
+
+    fn update_window_properties(&self, properties: slint::platform::WindowProperties<'_>) {
+        let _ = properties;
+    }
+}
+
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
+        WM_SETCURSOR => {
+            let want_hand = ACTIVE_ADAPTER.with(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .is_some_and(|a| a.pointer_cursor.get())
+            });
+            let id = if want_hand { IDC_HAND } else { IDC_ARROW };
+            SetCursor(LoadCursorW(ptr::null_mut(), id));
+            return 1;
+        }
+        WM_MOUSEMOVE => {
+            ACTIVE_ADAPTER.with(|slot| {
+                if let Some(adapter) = slot.borrow().as_ref() {
+                    if !adapter.tracking_mouse.replace(true) {
+                        let mut tme = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        TrackMouseEvent(&mut tme);
+                    }
+                    let pos = adapter.pointer_pos(lparam);
+                    adapter
+                        .inner
+                        .window()
+                        .dispatch_event(WindowEvent::PointerMoved { position: pos });
+                }
+            });
+            return 0;
+        }
+        WM_MOUSELEAVE_MSG => {
+            ACTIVE_ADAPTER.with(|slot| {
+                if let Some(adapter) = slot.borrow().as_ref() {
+                    adapter.tracking_mouse.set(false);
+                    adapter
+                        .inner
+                        .window()
+                        .dispatch_event(WindowEvent::PointerExited);
+                }
+            });
+            return 0;
+        }
+        WM_LBUTTONDOWN => {
+            ACTIVE_ADAPTER.with(|slot| {
+                if let Some(adapter) = slot.borrow().as_ref() {
+                    let pos = adapter.pointer_pos(lparam);
+                    adapter
+                        .inner
+                        .window()
+                        .dispatch_event(WindowEvent::PointerPressed {
+                            position: pos,
+                            button: PointerEventButton::Left,
+                        });
+                }
+            });
+            return 0;
+        }
+        WM_LBUTTONUP => {
+            ACTIVE_ADAPTER.with(|slot| {
+                if let Some(adapter) = slot.borrow().as_ref() {
+                    let pos = adapter.pointer_pos(lparam);
+                    adapter
+                        .inner
+                        .window()
+                        .dispatch_event(WindowEvent::PointerReleased {
+                            position: pos,
+                            button: PointerEventButton::Left,
+                        });
+                }
+            });
+            return 0;
+        }
+        WM_SLINT_WAKE | WM_TIMER => return 0,
+        _ => {}
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+fn create_layered_hwnd() -> Result<HWND, PlatformError> {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let hinstance: HINSTANCE = GetModuleHandleW(ptr::null());
+        let class_name: Vec<u16> = "GrainSlintOverlayWnd\0".encode_utf16().collect();
+        let wc = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinstance,
+            hIcon: ptr::null_mut(),
+            hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW),
+            hbrBackground: ptr::null_mut(),
+            lpszMenuName: ptr::null(),
+            lpszClassName: class_name.as_ptr(),
+        };
+        RegisterClassW(&wc);
+
+        let hwnd = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            class_name.as_ptr(),
+            ptr::null(),
+            WS_POPUP,
+            0,
+            0,
+            266,
+            50,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            hinstance,
+            ptr::null(),
+        );
+        if hwnd.is_null() {
+            return Err("CreateWindowExW failed for Grain Slint overlay".into());
+        }
+        Ok(hwnd)
+    }
+}
+
+pub struct WinLayeredPlatform {
+    start: Instant,
+    queue: Arc<SharedQueue>,
+}
+
+impl WinLayeredPlatform {
+    pub fn install() -> Result<(), PlatformError> {
+        let platform = Self {
+            start: Instant::now(),
+            queue: Arc::new(SharedQueue {
+                tasks: Mutex::new(VecDeque::new()),
+                hwnd: AtomicIsize::new(0),
+                quit: AtomicBool::new(false),
+            }),
+        };
+        slint::platform::set_platform(Box::new(platform))
+            .map_err(|e| PlatformError::from(format!("set_platform failed: {e}")))
+    }
+}
+
+/// Update the active layered window's logical scale factor (monitor DPI * text scale).
+pub fn set_window_scale(scale: f32) {
+    ACTIVE_ADAPTER.with(|slot| {
+        if let Some(adapter) = slot.borrow().as_ref() {
+            adapter.set_scale_factor(scale);
+        }
+    });
+}
+
+impl Platform for WinLayeredPlatform {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        let hwnd = create_layered_hwnd()?;
+        self.queue.hwnd.store(hwnd as isize, Ordering::Release);
+        let adapter = LayeredWindowAdapter::new(hwnd);
+        ACTIVE_ADAPTER.with(|slot| *slot.borrow_mut() = Some(adapter.clone()));
+        Ok(adapter)
+    }
+
+    fn duration_since_start(&self) -> Duration {
+        self.start.elapsed()
+    }
+
+    fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
+        Some(Box::new(WinEventLoopProxy {
+            queue: self.queue.clone(),
+        }))
+    }
+
+    fn run_event_loop(&self) -> Result<(), PlatformError> {
+        let hwnd = self.queue.hwnd.load(Ordering::Acquire) as HWND;
+
+        loop {
+            // 1. Drain cross-thread closures posted via invoke_from_event_loop.
+            loop {
+                let task = self.queue.tasks.lock().unwrap().pop_front();
+                match task {
+                    Some(f) => f(),
+                    None => break,
+                }
+            }
+
+            if self.queue.quit.load(Ordering::Acquire) {
+                break;
+            }
+
+            // 2. Advance Slint timers & animations.
+            slint::platform::update_timers_and_animations();
+
+            // 3. Render & present to the layered window if anything changed.
+            ACTIVE_ADAPTER.with(|slot| {
+                if let Some(adapter) = slot.borrow().as_ref() {
+                    adapter.redraw_if_needed(false);
+                }
+            });
+
+            if self.queue.quit.load(Ordering::Acquire) {
+                break;
+            }
+
+            // 4. Process any queued Win32 messages immediately without blocking.
+            let mut msg: MSG = unsafe { std::mem::zeroed() };
+            let mut got_quit = false;
+            unsafe {
+                while PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    if msg.message == WM_QUIT {
+                        got_quit = true;
+                        break;
+                    }
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            if got_quit || self.queue.quit.load(Ordering::Acquire) {
+                break;
+            }
+
+            // If a message handler queued work or triggered a redraw, loop right away.
+            if !self.queue.tasks.lock().unwrap().is_empty() {
+                continue;
+            }
+
+            // 5. Sleep efficiently with 0% CPU until either the next Slint animation
+            //    frame/timer or a Win32/IPC wakeup message arrives.
+            let timeout_ms = match slint::platform::duration_until_next_timer_update() {
+                Some(d) => d.as_millis().clamp(1, u32::MAX as u128) as u32,
+                None => INFINITE_MS,
+            };
+
+            unsafe {
+                if !hwnd.is_null() && timeout_ms != INFINITE_MS {
+                    SetTimer(hwnd, WAKE_TIMER_ID, timeout_ms, None);
+                }
+                MsgWaitForMultipleObjects(0, ptr::null(), 0, timeout_ms, QS_ALLINPUT);
+                if !hwnd.is_null() {
+                    KillTimer(hwnd, WAKE_TIMER_ID);
+                }
+            }
+        }
+
+        ACTIVE_ADAPTER.with(|slot| {
+            if let Some(adapter) = slot.borrow_mut().take() {
+                unsafe {
+                    DestroyWindow(adapter.hwnd);
+                    PostQuitMessage(0);
+                }
+            }
+        });
+        Ok(())
+    }
+}

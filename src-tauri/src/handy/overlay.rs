@@ -408,9 +408,63 @@ fn place_windows_overlay(
     Ok(())
 }
 
+/// [GRAIN] Compute exact monitor- and DPI-aware overlay placement for the
+/// native Slint dictation overlay using Handy's existing placement geometry.
+pub(crate) fn compute_overlay_placement(
+    app_handle: &AppHandle,
+    state: &str,
+) -> Option<grain_overlay::protocol::WindowPlacement> {
+    let (logical_width, logical_height) = crate::grain_overlay::confirmation_dimensions(state)
+        .unwrap_or_else(|| overlay_dimensions(state));
+
+    #[cfg(target_os = "windows")]
+    {
+        let monitor = get_monitor_with_cursor(app_handle)?;
+        let scale = monitor.scale_factor();
+        let text_scale = windows_text_scale_factor();
+        let (x, y, width, height) = windows_overlay_bounds(
+            *monitor.position(),
+            *monitor.size(),
+            scale,
+            text_scale,
+            logical_width,
+            logical_height,
+            settings::get_settings(app_handle).overlay_position,
+        );
+        Some(grain_overlay::protocol::WindowPlacement {
+            physical: true,
+            x,
+            y,
+            width: width.max(1) as u32,
+            height: height.max(1) as u32,
+            dpi_scale: scale as f32,
+            text_scale: text_scale as f32,
+        })
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let (x, y) = calculate_overlay_position(app_handle, logical_width, logical_height)?;
+        Some(grain_overlay::protocol::WindowPlacement {
+            physical: false,
+            x: x.round() as i32,
+            y: y.round() as i32,
+            width: logical_width.round().max(1.0) as u32,
+            height: logical_height.round().max(1.0) as u32,
+            dpi_scale: 1.0,
+            text_scale: 1.0,
+        })
+    }
+}
+
 /// Creates the recording overlay window and keeps it hidden by default
 #[cfg(not(target_os = "macos"))]
 pub fn create_recording_overlay(app_handle: &AppHandle) {
+    // [GRAIN] Native Slint overlay replaces the WebView2/WebKit recording overlay.
+    if crate::grain_slint_overlay::is_active() {
+        crate::grain_slint_overlay::init(app_handle);
+        return;
+    }
     // On Linux (Wayland), monitor detection often fails, but we don't need exact coordinates
     // for Layer Shell as we use anchors. On other platforms, we require a monitor.
     #[cfg(not(target_os = "linux"))]
@@ -490,6 +544,11 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
 /// Creates the recording overlay panel and keeps it hidden by default (macOS)
 #[cfg(target_os = "macos")]
 pub fn create_recording_overlay(app_handle: &AppHandle) {
+    // [GRAIN] Native Slint overlay replaces the WebView NSPanel recording overlay.
+    if crate::grain_slint_overlay::is_active() {
+        crate::grain_slint_overlay::init(app_handle);
+        return;
+    }
     if let Some((x, y)) = calculate_overlay_position(app_handle, OVERLAY_WIDTH, OVERLAY_HEIGHT) {
         // PanelBuilder creates a Tauri window then converts it to NSPanel.
         // The window remains registered, so get_webview_window() still works.
@@ -552,6 +611,16 @@ pub(crate) fn show_overlay_state(app_handle: &AppHandle, state: &str) {
 }
 
 fn show_overlay_state_on_main(app_handle: &AppHandle, state: &str) {
+    // [GRAIN] Route dictation/confirmation overlays to the resident Slint worker.
+    if crate::grain_slint_overlay::is_active() {
+        OVERLAY_SHOW_GENERATION.fetch_add(1, Ordering::SeqCst);
+        #[cfg(target_os = "windows")]
+        WINDOWS_OVERLAY_IS_STREAMING.store(is_live_state(state), Ordering::Relaxed);
+        let placement = compute_overlay_placement(app_handle, state);
+        crate::grain_slint_overlay::show(app_handle, state, placement);
+        return;
+    }
+
     // Size the overlay for this state (compact vs. streaming), then position it.
     // [GRAIN] Grain-owned presentations supply their own bounds.
     let (width, height) = crate::grain_overlay::confirmation_dimensions(state)
@@ -646,6 +715,10 @@ pub fn emit_recording_ready(app_handle: &AppHandle) {
     if !OVERLAY_ENABLED.load(Ordering::Relaxed) {
         return;
     }
+    // [GRAIN] Native Slint overlay receives readiness via grain_overlay::mark_ready.
+    if crate::grain_slint_overlay::is_active() {
+        return;
+    }
 
     // Showing the overlay is also queued onto the main thread. Queue readiness
     // there as well so a very fast always-on stream cannot overtake show-overlay
@@ -692,8 +765,15 @@ pub fn show_overlay_notice(app_handle: &AppHandle, notice: &Notice) {
     let notice = notice.clone();
     // On the main thread for the same reason as show_overlay_state.
     let _ = app_handle.run_on_main_thread(move || {
-        let _ = handle.emit_to("recording_overlay", "overlay-notice", notice);
-        show_overlay_state_on_main(&handle, state);
+        // [GRAIN] Show localized notice in the native Slint overlay when active.
+        if crate::grain_slint_overlay::is_active() {
+            OVERLAY_SHOW_GENERATION.fetch_add(1, Ordering::SeqCst);
+            let placement = compute_overlay_placement(&handle, state);
+            crate::grain_slint_overlay::show_notice(&handle, &notice, state, placement);
+        } else {
+            let _ = handle.emit_to("recording_overlay", "overlay-notice", notice);
+            show_overlay_state_on_main(&handle, state);
+        }
 
         let generation = OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst);
         OVERLAY_NOTICE_GENERATION.store(generation, Ordering::SeqCst);
@@ -727,6 +807,20 @@ pub fn update_overlay_position(app_handle: &AppHandle) {
 }
 
 fn update_overlay_position_on_main(app_handle: &AppHandle) {
+    // [GRAIN] Sync placement and edge config to the native Slint overlay.
+    if crate::grain_slint_overlay::is_active() {
+        crate::grain_slint_overlay::sync_config(app_handle);
+        let state = if OVERLAY_SESSION_LIVE.load(Ordering::SeqCst) {
+            "streaming"
+        } else {
+            "recording"
+        };
+        if let Some(placement) = compute_overlay_placement(app_handle, state) {
+            crate::grain_slint_overlay::update_placement(placement);
+        }
+        return;
+    }
+
     if let Some(overlay_window) = app_handle.get_webview_window("recording_overlay") {
         #[cfg(target_os = "linux")]
         if LAYER_SHELL_ACTIVE.load(Ordering::SeqCst) {
@@ -790,6 +884,11 @@ static OVERLAY_SESSION_LIVE: AtomicBool = AtomicBool::new(false);
 pub fn hide_recording_overlay(app_handle: &AppHandle) {
     OVERLAY_SESSION_SHOWING.store(false, Ordering::SeqCst);
     OVERLAY_SESSION_LIVE.store(false, Ordering::SeqCst);
+    // [GRAIN] Native Slint overlay handles its own smooth exit animation and window hide.
+    if crate::grain_slint_overlay::is_active() {
+        crate::grain_slint_overlay::hide();
+        return;
+    }
     // Always hide the overlay regardless of settings - if setting was changed while recording,
     // we still want to hide it properly
     if let Some(overlay_window) = app_handle.get_webview_window("recording_overlay") {
@@ -868,6 +967,12 @@ pub fn emit_levels(app_handle: &AppHandle, levels: &[f32]) {
     // `emit_to` with the overlay's window label produces a single
     // eval_script call per callback, cutting the per-callback WebKit
     // dispatch work in half.
+    // [GRAIN] Native Slint overlay receives a single RMS float over stdio (zero wry eval_script).
+    if crate::grain_slint_overlay::is_active() {
+        crate::grain_slint_overlay::emit_levels(levels);
+        return;
+    }
+
     let _ = app_handle.emit_to("recording_overlay", "mic-level", levels);
 }
 

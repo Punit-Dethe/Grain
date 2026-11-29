@@ -71,6 +71,7 @@ mod grain_agent_link; // [GRAIN] link buttons in Agent replies, opened by the ho
 mod grain_notch_sliver; // [GRAIN] native always-on Agent notch sliver (no WebView)
 mod grain_onboarding; // [GRAIN] where a launching app lands: onboarding / permissions / app
 mod grain_overlay; // [GRAIN] presentation adapter; handy/overlay.rs owns native window lifecycle
+mod grain_slint_overlay; // [GRAIN] resident native Slint dictation overlay worker bridge
 mod grain_post_process; // [GRAIN] multi-provider post-processing (rewrite of upstream's single-provider path)
 mod grain_compiled_tools; // [GRAIN] registry of Agent tool providers compiled into Grain (Recall)
 mod grain_tts; // [GRAIN] Agent talk-back: on-device Phonon TTS, loaded only while speaking
@@ -481,11 +482,16 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     overlay::update_overlay_enabled_cache(
         settings::get_settings(&app_handle).overlay_style != settings::OverlayStyle::None,
     );
-    // [GRAIN] The overlay WebView is built on first use and released when idle
-    // (grain_overlay::ensure_window). macOS keeps upstream's resident NSPanel,
-    // which is not safe to destroy and rebuild.
+    // [GRAIN] Start the resident low-RAM native Slint dictation overlay worker
+    // (1 MB RAM on Windows, instant show without idle-destroy cold start).
+    // Agent & Recall overlays stay in WebView.
+    grain_slint_overlay::init(&app_handle);
+    // [GRAIN] Fallback when native Slint binary is absent: WebView overlay is
+    // built on demand (Windows/Linux) or resident NSPanel (macOS).
     #[cfg(target_os = "macos")]
-    overlay::create_recording_overlay(&app_handle);
+    if !grain_slint_overlay::is_active() {
+        overlay::create_recording_overlay(&app_handle);
+    }
     // [GRAIN] One shared reqwest::Client for outbound AI text requests.
     // reqwest::Client is designed to be cloned/shared — it manages a connection pool,
     // TLS sessions, and keep-alive internally. Building one per request throws all of
@@ -658,9 +664,59 @@ fn initialize_core_logic(app_handle: &AppHandle) {
 
     // Refresh tray menu when model state changes
     let app_handle_for_listener = app_handle.clone();
-    app_handle.listen("model-state-changed", move |_| {
+    app_handle.listen("model-state-changed", move |event| {
         tray::update_tray_menu(&app_handle_for_listener);
+        // [GRAIN] Forward model loading transitions to the native Slint overlay.
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(event.payload()) {
+            match val.get("event_type").and_then(|v| v.as_str()) {
+                Some("loading_started") => grain_slint_overlay::set_model_loading(true),
+                Some("loading_completed" | "loading_failed") => {
+                    grain_slint_overlay::set_model_loading(false);
+                }
+                _ => {}
+            }
+        }
     });
+    // [GRAIN] Forward Handy's streaming text/phase events to the native Slint overlay
+    // without touching handy/managers/transcription.rs.
+    {
+        let handle = app_handle.clone();
+        app_handle.listen("stream-text-event", move |event| {
+            if let Ok(payload) =
+                serde_json::from_str::<managers::transcription::StreamTextEvent>(event.payload())
+            {
+                grain_slint_overlay::on_stream_text(
+                    &handle,
+                    &payload.committed,
+                    &payload.tentative,
+                );
+            }
+        });
+    }
+    {
+        let handle = app_handle.clone();
+        app_handle.listen("stream-phase-event", move |event| {
+            if let Ok(payload) =
+                serde_json::from_str::<managers::transcription::StreamPhaseEvent>(event.payload())
+            {
+                let working = matches!(
+                    payload.phase,
+                    managers::transcription::StreamPhase::Working
+                );
+                let kind = payload.kind.map(|k| match k {
+                    managers::transcription::StreamWorkKind::Transcribing => "transcribing",
+                    managers::transcription::StreamWorkKind::Polishing => "polishing",
+                });
+                grain_slint_overlay::on_stream_phase(&handle, working, kind);
+            }
+        });
+    }
+    {
+        let handle = app_handle.clone();
+        app_handle.listen("settings-changed", move |_| {
+            grain_slint_overlay::sync_config(&handle);
+        });
+    }
     // A download or delete can change what the language submenu offers (the
     // language detector arriving makes Auto usable).
     for event in ["model-download-complete", "model-deleted"] {
@@ -1416,6 +1472,9 @@ pub fn run(cli_args: CliArgs) {
             ) {
                 api.prevent_exit();
             }
+        }
+        if matches!(event, tauri::RunEvent::Exit) {
+            grain_slint_overlay::shutdown();
         }
     });
 }

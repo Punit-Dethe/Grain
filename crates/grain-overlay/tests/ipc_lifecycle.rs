@@ -1,0 +1,128 @@
+//! End-to-end stdio IPC lifecycle test for the `grain-overlay` worker binary.
+
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Command, Stdio};
+
+use grain_overlay::protocol::{
+    ClipboardOfferPayload, DictionaryOfferPayload, HostMessage, OverlayAction, OverlayEdge,
+    OverlayStatePayload, OverlayStrings, WindowPlacement,
+};
+
+#[test]
+fn worker_handles_full_dictation_and_offer_lifecycle_and_exits_cleanly() {
+    let bin = env!("CARGO_BIN_EXE_grain-overlay");
+    let mut child = Command::new(bin)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn grain-overlay binary");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let mut reader = BufReader::new(stdout);
+
+    // 1. Worker must announce Ready immediately.
+    let mut line = String::new();
+    reader.read_line(&mut line).expect("read Ready line");
+    let ready: OverlayAction = serde_json::from_str(line.trim()).expect("parse Ready action");
+    assert_eq!(ready, OverlayAction::Ready);
+
+    let mut send = |msg: &HostMessage| {
+        let json = serde_json::to_string(msg).unwrap();
+        writeln!(stdin, "{json}").unwrap();
+        stdin.flush().unwrap();
+    };
+
+    let placement = WindowPlacement {
+        physical: true,
+        x: 100,
+        y: 100,
+        width: 266,
+        height: 50,
+        dpi_scale: 1.0,
+        text_scale: 1.0,
+    };
+
+    // 2. Configure + Compact dictation + mic amplitude
+    send(&HostMessage::Configure {
+        edge: OverlayEdge::Bottom,
+        hide_compact_close: false,
+        strings: OverlayStrings::default(),
+    });
+    send(&HostMessage::Show {
+        placement: Some(placement),
+        state: OverlayStatePayload {
+            visible: true,
+            state: "recording".into(),
+            ready: true,
+            session_id: 1,
+            app_icon_enabled: true,
+            ..Default::default()
+        },
+    });
+    send(&HostMessage::MicLevel { amplitude: 0.72 });
+
+    // 3. Expand into live-preview streaming dictation
+    send(&HostMessage::Show {
+        placement: Some(WindowPlacement {
+            width: 400,
+            height: 120,
+            ..placement
+        }),
+        state: OverlayStatePayload {
+            visible: true,
+            state: "streaming".into(),
+            ready: true,
+            session_id: 2,
+            app_icon_enabled: true,
+            committed: "Hello world".into(),
+            tentative: "testing live preview".into(),
+            ..Default::default()
+        },
+    });
+
+    // 4. Dictionary suggestion & Clipboard offer
+    send(&HostMessage::Show {
+        placement: Some(WindowPlacement {
+            width: 400,
+            height: 176,
+            ..placement
+        }),
+        state: OverlayStatePayload {
+            visible: true,
+            state: "dictionary".into(),
+            dictionary: Some(DictionaryOfferPayload {
+                id: 10,
+                original: "Puneet".into(),
+                corrected: "Punit".into(),
+                remaining_ms: Some(10_000),
+            }),
+            ..Default::default()
+        },
+    });
+    send(&HostMessage::Show {
+        placement: Some(WindowPlacement {
+            width: 400,
+            height: 176,
+            ..placement
+        }),
+        state: OverlayStatePayload {
+            visible: true,
+            state: "copy".into(),
+            clipboard_offer: Some(ClipboardOfferPayload {
+                id: 11,
+                remaining_ms: 10_000,
+            }),
+            ..Default::default()
+        },
+    });
+
+    // 5. Hide + Shutdown -> must exit cleanly with status 0.
+    send(&HostMessage::Hide);
+    send(&HostMessage::Shutdown);
+    drop(stdin);
+
+    let status = child.wait().expect("wait for grain-overlay exit");
+    assert!(status.success(), "grain-overlay exited with {status}");
+}

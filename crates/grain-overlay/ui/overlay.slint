@@ -1,0 +1,609 @@
+// Grain native dictation overlay UI (Slint).
+// Covers: compact dictation pill, live-preview expanding card, working/loading
+// states, copy-to-clipboard offer, add-to-dictionary offer, and status notices.
+// Agent & Recall panels remain in WebView.
+
+component CancelButton inherits Rectangle {
+    callback clicked();
+
+    width: 22px;
+    height: 22px;
+    border-radius: 11px;
+    background: ta.has-hover ? #e4e4df33 : #e4e4df14;
+    animate background { duration: 150ms; easing: ease; }
+
+    Path {
+        x: 6.5px;
+        y: 6.5px;
+        width: 9px;
+        height: 9px;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        stroke: ta.has-hover ? #fbfbfb : #a3a09a;
+        stroke-width: 1.8px;
+        stroke-line-cap: round;
+        commands: "M 4 4 L 12 12 M 12 4 L 4 12";
+        animate stroke { duration: 150ms; easing: ease; }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component OfferButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> disabled: false;
+    callback clicked();
+
+    height: 34px;
+    width: max(84px, txt.preferred-width + 28px);
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: primary ? #f4f4f2 : #424242;
+    background: primary
+        ? (ta.has-hover && !disabled ? #d8d8d4 : #f4f4f2)
+        : (ta.has-hover && !disabled ? #262626 : #171717);
+    opacity: disabled ? 0.55 : 1.0;
+
+    animate background { duration: 120ms; easing: ease; }
+    animate opacity { duration: 120ms; easing: ease; }
+
+    txt := Text {
+        text: root.label;
+        color: root.primary ? #0b0b0b : #f4f4f2;
+        font-size: 12px;
+        font-weight: 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    ta := TouchArea {
+        enabled: !root.disabled;
+        mouse-cursor: root.disabled ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Spinner inherits Rectangle {
+    in property <float> phase: 0.0; // 0..1 continuous rotation
+    in property <length> size: 16px;
+
+    width: size;
+    height: size;
+    background: transparent;
+
+    // Static subtle track ring
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: parent.width / 2;
+        border-width: 2px;
+        border-color: #e4e4df18;
+        background: transparent;
+    }
+
+    // Smooth orbiting bright arc approximated cleanly with 3 trailing dots
+    // (works identically in pure-Rust software renderer and FemtoVG with zero Path tessellation cost).
+    for idx in [0, 1, 2, 3]: Rectangle {
+        property <angle> a: (root.phase * 360deg) - (idx * 24deg);
+        property <length> r: (parent.width - 3px) / 2;
+        width: idx == 0 ? 3.2px : (idx == 1 ? 2.8px : (idx == 2 ? 2.4px : 2.0px));
+        height: self.width;
+        border-radius: self.width / 2;
+        x: parent.width / 2 + r * cos(a) - self.width / 2;
+        y: parent.height / 2 + r * sin(a) - self.height / 2;
+        background: #e4e4df;
+        opacity: idx == 0 ? 1.0 : (idx == 1 ? 0.72 : (idx == 2 ? 0.42 : 0.18));
+    }
+}
+
+component Waveform inherits Rectangle {
+    in property <bool> ready: false;
+    // 13 smoothed bar heights in logical pixels (2px..23.6px) updated at 60 Hz from Rust WaveField.
+    in property <[length]> bars: [2px, 2px, 2px, 2px, 2px, 2px, 2px, 2px, 2px, 2px, 2px, 2px, 2px];
+
+    width: 51px;
+    height: 26px;
+    background: transparent;
+
+    for h[idx] in bars: Rectangle {
+        // 13 bars * 3.7px pitch - 1.7px gap = 46.4px -> centered in 51px => 2.3px left margin
+        x: 2.3px + idx * 3.7px;
+        y: (parent.height - h) / 2;
+        width: 2px;
+        height: h;
+        border-radius: 1px;
+        background: root.ready ? #e4e4df : #a3a09a;
+        opacity: root.ready ? 1.0 : 0.35;
+    }
+}
+
+export component OverlayWindow inherits Window {
+    // Window chrome: frameless, always on top, fully transparent canvas.
+    title: "Grain Overlay";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+
+    // --- Presentation mode ---------------------------------------------------
+    // "hidden" | "compact" | "streaming" | "notice" | "clipboard" | "dictionary"
+    in property <string> mode: "hidden";
+    in property <bool> shown: false;
+    in property <bool> anchor-top: false;
+    in property <bool> rtl: false;
+
+    // --- Dictation state -----------------------------------------------------
+    in property <bool> ready: false;
+    in property <bool> working: false;
+    in property <bool> prompt-recording: false;
+    in property <bool> show-app-icon: true;
+    in property <bool> has-app-icon: false;
+    in property <image> app-icon;
+    in property <bool> show-close: true;
+    in property <string> work-label: "Transcribing...";
+    in property <string> timer-text: "0:00";
+
+    // --- Live preview text ---------------------------------------------------
+    in property <bool> live-open: false;
+    in property <string> live-text: "";
+    in property <bool> show-caret: false;
+    in property <bool> caret-on: true;
+
+    // --- Animation drivers (ticked from Rust only while visible/active) ------
+    in property <[length]> wave-bars: [2px, 2px, 2px, 2px, 2px, 2px, 2px, 2px, 2px, 2px, 2px, 2px, 2px];
+    in property <float> spinner-phase: 0.0;
+    in property <float> pulse-phase: 0.0;
+
+    // --- Notices & confirmation offers ---------------------------------------
+    in property <string> notice-text: "";
+    in property <string> offer-title: "";
+    in property <string> offer-accept: "";
+    in property <string> offer-decline: "";
+    in property <string> dict-original: "";
+    in property <string> dict-corrected: "";
+    in property <bool> offer-busy: false;
+    in property <bool> offer-has-countdown: true;
+    in property <float> countdown-progress: 1.0;
+
+    // --- User actions back to Rust host --------------------------------------
+    callback cancel-clicked();
+    callback offer-accept-clicked();
+    callback offer-decline-clicked();
+
+    // --- Derived layout geometry ---------------------------------------------
+    property <bool> is-dictation: mode == "compact" || mode == "streaming";
+    property <bool> is-streaming: mode == "streaming";
+    property <bool> effective-show-close: show-close || (is-streaming && live-open);
+    property <bool> show-left-slot: working || show-app-icon || (is-streaming && live-open);
+
+    // Exact match to overlay.css rest/working/open pill widths.
+    property <length> rest-width:
+        (show-left-slot ? 18px : 0px)
+        + 51px
+        + (effective-show-close ? 22px : 0px)
+        + ((show-left-slot && effective-show-close) ? 24px : ((show-left-slot || effective-show-close) ? 12px : 0px))
+        + 20px;
+
+    property <length> work-width:
+        min(
+            max(rest-width, 18px + work-measure.preferred-width + (effective-show-close ? 22px : 0px) + (effective-show-close ? 24px : 12px) + 28px),
+            max(71px, root.width - 2px)
+        );
+
+    property <length> target-card-width:
+        (is-streaming && live-open)
+            ? min(392px, max(120px, root.width - 2px))
+            : (working ? work-width : min(rest-width, max(71px, root.width - 2px)));
+
+    property <length> target-card-radius:
+        (is-streaming && live-open) ? 16px : (working ? 18px : 20px);
+
+    property <length> live-text-max-h: max(0px, min(64px, root.height - 56px));
+    property <length> target-text-h:
+        (is-streaming && live-open)
+            ? min(live-text-max-h, max(24px, live-measure.preferred-height + 12px))
+            : 0px;
+
+    // Hidden measurement nodes (keep width/height animation targets decoupled from live box).
+    work-measure := Text {
+        visible: false;
+        text: root.work-label;
+        font-size: 12px;
+    }
+
+    live-measure := Text {
+        visible: false;
+        width: min(392px, max(120px, root.width - 2px)) - 28px;
+        text: root.live-text;
+        font-size: 14px;
+        font-italic: true;
+        wrap: word-wrap;
+    }
+
+    // =========================================================================
+    // 1. DICTATION CARD (Compact Pill + Expanding Live Preview Panel)
+    // =========================================================================
+    if is-dictation: Rectangle {
+        property <length> card-h: 40px + text-region.height;
+        width: target-card-width;
+        height: card-h;
+        x: (root.width - self.width) / 2;
+        y: root.anchor-top
+            ? (root.shown ? 0px : -4px)
+            : (root.height - self.height + (root.shown ? 0px : 4px));
+        border-radius: target-card-radius;
+        border-width: 1px;
+        border-color: #474747;
+        background: #1f1f1f;
+        clip: true;
+        opacity: root.shown ? 1.0 : 0.0;
+
+        animate width { duration: 460ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate border-radius { duration: 460ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate opacity { duration: 220ms; easing: ease-out; }
+        animate y { duration: 240ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+
+        // Prompt-recording warm amber/orange/yellow gradient wash rising from the base.
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            x: 0px;
+            y: root.prompt-recording ? 0px : parent.height * 0.65;
+            opacity: root.prompt-recording ? 1.0 : 0.0;
+            background: @linear-gradient(
+                180deg,
+                #1f1f1f00 0%,
+                #fb923c36 55%,
+                #fbbf2445 80%,
+                #fde04748 100%
+            );
+            animate y { duration: 420ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+            animate opacity { duration: 300ms; easing: ease-out; }
+        }
+
+        // Live streaming text region: anchored above control row on bottom placement,
+        // or below control row on top placement (mirrors overlay.css column-reverse).
+        text-region := Rectangle {
+            x: 0px;
+            y: root.anchor-top ? 40px : 0px;
+            width: parent.width;
+            height: root.target-text-h;
+            clip: true;
+            opacity: (root.is-streaming && root.live-open) ? 1.0 : 0.0;
+
+            animate height { duration: 440ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            animate opacity { duration: 260ms; easing: ease; }
+
+            // Inner viewport pinned to the newest (bottom) line when text overflows.
+            live-txt := Text {
+                property <length> pad-top: root.anchor-top ? 0px : 12px;
+                property <length> pad-bottom: root.anchor-top ? 10px : 0px;
+                x: 14px;
+                width: max(40px, parent.width - 28px);
+                height: max(parent.height - pad-top - pad-bottom, self.preferred-height);
+                // Bottom-pin when overflowing so the latest dictated words are always visible.
+                y: self.preferred-height > (parent.height - pad-top - pad-bottom)
+                    ? (parent.height - pad-bottom - self.preferred-height)
+                    : (root.anchor-top ? pad-top : (parent.height - self.preferred-height));
+                text: root.show-caret && root.caret-on ? (root.live-text + "▏") : root.live-text;
+                color: #fbfbfbe6;
+                font-size: 14px;
+                font-italic: true;
+                wrap: word-wrap;
+                horizontal-alignment: root.rtl ? right : left;
+                vertical-alignment: root.anchor-top ? top : bottom;
+            }
+
+            // Soft top fade over older lines when live text overflows the caption box.
+            if live-txt.preferred-height > (parent.height - 12px): Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: 18px;
+                background: @linear-gradient(180deg, #1f1f1fff 0%, #1f1f1f00 100%);
+            }
+        }
+
+        // Control row (40px tall): sits at the screen-edge side (bottom on bottom placement,
+        // top on top placement).
+        Rectangle {
+            x: 0px;
+            y: root.anchor-top ? 0px : text-region.height;
+            width: parent.width;
+            height: 40px;
+            background: transparent;
+
+            // Left slot: spinner (working), app icon (when available), or pulsing status dot.
+            if root.show-left-slot: Rectangle {
+                x: 10px;
+                y: (parent.height - 18px) / 2;
+                width: 18px;
+                height: 18px;
+                background: transparent;
+
+                if root.working: Spinner {
+                    x: 1px;
+                    y: 1px;
+                    size: 16px;
+                    phase: root.spinner-phase;
+                }
+
+                if !root.working && root.show-app-icon && root.has-app-icon: Image {
+                    width: 18px;
+                    height: 18px;
+                    source: root.app-icon;
+                    image-fit: contain;
+                }
+
+                if !root.working && !(root.show-app-icon && root.has-app-icon): Rectangle {
+                    width: 18px;
+                    height: 18px;
+                    background: transparent;
+
+                    // Subtle expanding pulse ring when ready.
+                    if root.ready: Rectangle {
+                        property <length> ring-size: 7px + root.pulse-phase * 11px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: ring-size;
+                        height: ring-size;
+                        border-radius: ring-size / 2;
+                        background: #e4e4df33;
+                        opacity: max(0.0, 1.0 - root.pulse-phase);
+                    }
+
+                    Rectangle {
+                        x: (parent.width - 7px) / 2;
+                        y: (parent.height - 7px) / 2;
+                        width: 7px;
+                        height: 7px;
+                        border-radius: 3.5px;
+                        background: root.ready ? #e4e4df : #a3a09a;
+                        opacity: root.ready ? 1.0 : 0.45;
+                        animate opacity { duration: 180ms; easing: ease; }
+                    }
+                }
+            }
+
+            // Center slot: smooth 13-bar waveform (listening) OR status label (working).
+            if !root.working: Waveform {
+                x: (root.is-streaming && root.live-open)
+                    ? (parent.width - self.width) / 2
+                    : (10px + (root.show-left-slot ? 30px : 0px));
+                y: (parent.height - self.height) / 2;
+                ready: root.ready;
+                bars: root.wave-bars;
+                animate x { duration: 460ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            }
+
+            if root.working: Text {
+                x: 10px + 18px + 12px;
+                y: 0px;
+                width: max(20px, parent.width - (10px + 18px + 12px) - (root.effective-show-close ? 42px : 12px));
+                height: parent.height;
+                text: root.work-label;
+                color: #a3a09a;
+                font-size: 12px;
+                vertical-alignment: center;
+                horizontal-alignment: (root.is-streaming && root.live-open) ? center : left;
+                overflow: elide;
+            }
+
+            // Right slot: elapsed timer (expanded live streaming) + cancel button.
+            if root.effective-show-close: HorizontalLayout {
+                x: parent.width - self.preferred-width - 10px;
+                y: (parent.height - 22px) / 2;
+                height: 22px;
+                spacing: 10px;
+                alignment: end;
+
+                if root.is-streaming && root.live-open && !root.working: Text {
+                    text: root.timer-text;
+                    color: #6f6c66;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+
+                CancelButton {
+                    clicked => { root.cancel-clicked(); }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // 2. STATUS / ERROR NOTICE PILL
+    // =========================================================================
+    if mode == "notice": Rectangle {
+        width: min(244px, max(120px, root.width - 16px));
+        height: max(44px, notice-txt.preferred-height + 16px);
+        x: (root.width - self.width) / 2;
+        y: root.anchor-top
+            ? (root.shown ? 0px : 4px)
+            : (root.height - self.height + (root.shown ? 0px : -4px));
+        border-radius: 16px;
+        border-width: 1px;
+        border-color: #353535;
+        background: #0b0b0b;
+        opacity: root.shown ? 1.0 : 0.0;
+
+        animate opacity { duration: 200ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+        animate y { duration: 200ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            spacing: 10px;
+            alignment: center;
+
+            Rectangle {
+                width: 26px;
+                height: 26px;
+                border-radius: 6px;
+                background: #202020;
+
+                // Clipboard outline glyph
+                Path {
+                    x: 5px;
+                    y: 5px;
+                    width: 16px;
+                    height: 16px;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    stroke: #d9d9d6;
+                    stroke-width: 1.8px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    commands: "M 9 3 L 15 3 L 15 6 L 9 6 Z M 15 5 L 18 5 L 18 20 L 6 20 L 6 5 L 9 5";
+                }
+            }
+
+            notice-txt := Text {
+                text: root.notice-text;
+                color: #f4f4f2;
+                font-size: 13px;
+                font-weight: 500;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+        }
+    }
+
+    // =========================================================================
+    // 3. CONFIRMATION OFFER CARD (Copy to Clipboard / Add to Dictionary)
+    // =========================================================================
+    if mode == "clipboard" || mode == "dictionary": Rectangle {
+        width: min(356px, max(200px, root.width - 16px));
+        height: min(root.height, offer-layout.preferred-height);
+        x: (root.width - self.width) / 2;
+        y: root.anchor-top
+            ? (root.shown ? 0px : 4px)
+            : (root.height - self.height + (root.shown ? 0px : -4px));
+        border-radius: 16px;
+        border-width: 1px;
+        border-color: #353535;
+        background: #0b0b0b;
+        clip: true;
+        opacity: root.shown ? 1.0 : 0.0;
+
+        animate opacity { duration: 220ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+        animate y { duration: 220ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+
+        offer-layout := VerticalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-top: 20px;
+            padding-bottom: 20px;
+            spacing: 10px;
+            alignment: center;
+
+            Text {
+                text: root.offer-title;
+                color: #c6c6c3;
+                font-size: 13px;
+                font-weight: 500;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+
+            // Dictionary diff row: original (strikethrough) -> corrected (bold)
+            if root.mode == "dictionary": HorizontalLayout {
+                alignment: center;
+                spacing: 10px;
+
+                Rectangle {
+                    width: min(130px, orig-txt.preferred-width);
+                    height: 24px;
+                    clip: true;
+
+                    orig-txt := Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: root.dict-original;
+                        color: #a3a09a;
+                        font-size: 16px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    // Strikethrough line across original word
+                    Rectangle {
+                        x: 0px;
+                        y: parent.height / 2;
+                        width: parent.width;
+                        height: 1.3px;
+                        background: #a3a09a;
+                    }
+                }
+
+                // Right arrow icon
+                Path {
+                    width: 14px;
+                    height: 24px;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 16;
+                    viewbox-height: 16;
+                    stroke: #a3a09a;
+                    stroke-width: 1.6px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    commands: "M 3 8 L 13 8 M 9 4 L 13 8 L 9 12";
+                }
+
+                Text {
+                    max-width: 150px;
+                    height: 24px;
+                    text: root.dict-corrected;
+                    color: #f4f4f2;
+                    font-size: 16px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            // Action buttons
+            HorizontalLayout {
+                padding-top: 4px;
+                spacing: 10px;
+                alignment: center;
+
+                OfferButton {
+                    label: root.offer-accept;
+                    primary: true;
+                    disabled: root.offer-busy || !root.shown;
+                    clicked => { root.offer-accept-clicked(); }
+                }
+
+                OfferButton {
+                    label: root.offer-decline;
+                    primary: false;
+                    disabled: root.offer-busy || !root.shown;
+                    clicked => { root.offer-decline-clicked(); }
+                }
+            }
+        }
+
+        // Smooth linear countdown bar along bottom edge
+        if root.offer-has-countdown: Rectangle {
+            property <length> max-bar-w: max(0px, parent.width - 32px);
+            property <length> bar-w: max-bar-w * clamp(root.countdown-progress, 0.0, 1.0);
+            x: root.rtl ? (parent.width - 16px - bar-w) : 16px;
+            y: parent.height - 2px;
+            width: bar-w;
+            height: 2px;
+            background: #ffffff;
+        }
+    }
+}

@@ -1,7 +1,8 @@
 {
   "bundle": {
     "resources": {
-      "helpers/grain-recall-mcp.exe": "grain-recall-mcp.exe"
+      "helpers/grain-recall-mcp.exe": "grain-recall-mcp.exe",
+      "helpers/grain-overlay.exe": "grain-overlay.exe"
     }
   }
 }

@@ -1,0 +1,475 @@
+//! [GRAIN] Host supervisor and NDJSON IPC bridge for the resident native Slint
+//! dictation overlay (`crates/grain-overlay`).
+//!
+//! Keeps all dictation-focused overlays (compact pill, live-preview expanding
+//! card, working/loading states, copy-to-clipboard offer, add-to-dictionary
+//! offer, and status/error notices) out of WebView2/WebKit (~1 MB resident RAM
+//! on Windows vs ~150–250 MB for WebView2, with instant show and zero
+//! idle-destroy cold start). Agent & Recall panels remain in WebView.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use grain_overlay::protocol::{
+    ClipboardOfferPayload, DictionaryOfferPayload, HostMessage, OfferKind, OverlayAction,
+    OverlayEdge, OverlayStatePayload, WindowPlacement,
+};
+use grain_overlay::wave::audio_amplitude;
+use grain_sdk::PILL_ICON_PX;
+use log::{debug, info, warn};
+use tauri::AppHandle;
+
+use crate::grain_overlay::OverlayPresentation;
+use crate::notices::Notice;
+use crate::settings::{self, OverlayPosition, OverlayStyle};
+
+include!(concat!(env!("OUT_DIR"), "/overlay_translations.rs"));
+
+#[cfg(windows)]
+const OVERLAY_EXE: &str = "grain-overlay.exe";
+#[cfg(not(windows))]
+const OVERLAY_EXE: &str = "grain-overlay";
+
+/// Bounded outbound queue so a slow or exiting worker can never accumulate RAM.
+const CHANNEL_CAPACITY: usize = 64;
+
+struct WorkerHandle {
+    tx: SyncSender<HostMessage>,
+    child: Child,
+}
+
+static WORKER: OnceLock<Mutex<Option<WorkerHandle>>> = OnceLock::new();
+static NATIVE_AVAILABLE: AtomicBool = AtomicBool::new(false);
+static MISSING_LOGGED: AtomicBool = AtomicBool::new(false);
+
+fn worker_slot() -> &'static Mutex<Option<WorkerHandle>> {
+    WORKER.get_or_init(|| Mutex::new(None))
+}
+
+fn locate_binary() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("GRAIN_OVERLAY_BIN") {
+        let p = PathBuf::from(path);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join(OVERLAY_EXE);
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+            // Dev fallback: `src-tauri` builds into its own target dir while the
+            // workspace crate builds into root `target/{debug,release}`.
+            let profile = dir.file_name().and_then(|s| s.to_str()).unwrap_or("debug");
+            for ancestor in dir.ancestors().skip(1).take(4) {
+                let candidate = ancestor.join("target").join(profile).join(OVERLAY_EXE);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+
+    if let Some(target_dir) = std::env::var_os("CARGO_TARGET_DIR") {
+        let base = PathBuf::from(target_dir);
+        for profile in if cfg!(debug_assertions) {
+            ["debug", "release"]
+        } else {
+            ["release", "debug"]
+        } {
+            let candidate = base.join(profile).join(OVERLAY_EXE);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    None
+}
+
+/// True when the native Slint dictation overlay binary is available on this
+/// installation (so Handy's WebView overlay path is bypassed).
+pub fn is_active() -> bool {
+    if NATIVE_AVAILABLE.load(Ordering::Relaxed) {
+        return true;
+    }
+    if locate_binary().is_some() {
+        NATIVE_AVAILABLE.store(true, Ordering::Relaxed);
+        return true;
+    }
+    false
+}
+
+fn build_configure_message(app: &AppHandle) -> HostMessage {
+    let settings = settings::get_settings(app);
+    let edge = match settings.overlay_position {
+        OverlayPosition::Top => OverlayEdge::Top,
+        OverlayPosition::Bottom => OverlayEdge::Bottom,
+    };
+    HostMessage::Configure {
+        edge,
+        hide_compact_close: settings.pill_hide_close_button,
+        strings: overlay_strings_for_locale(&settings.app_language),
+    }
+}
+
+fn spawn_worker(app: &AppHandle) -> Option<WorkerHandle> {
+    let Some(bin) = locate_binary() else {
+        if !MISSING_LOGGED.swap(true, Ordering::Relaxed) {
+            warn!(
+                "[GRAIN] native Slint overlay binary ({OVERLAY_EXE}) not found; \
+                 falling back to WebView overlay"
+            );
+        }
+        return None;
+    };
+    NATIVE_AVAILABLE.store(true, Ordering::Relaxed);
+
+    let mut cmd = Command::new(&bin);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(err) => {
+            warn!("[GRAIN] failed to spawn Slint overlay ({}): {err}", bin.display());
+            return None;
+        }
+    };
+
+    let Some(mut stdin) = child.stdin.take() else {
+        let _ = child.kill();
+        return None;
+    };
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        return None;
+    };
+
+    let (tx, rx) = mpsc::sync_channel::<HostMessage>(CHANNEL_CAPACITY);
+
+    // Writer thread: serializes HostMessage lines to child stdin.
+    std::thread::Builder::new()
+        .name("grain-overlay-tx".into())
+        .spawn(move || {
+            while let Ok(msg) = rx.recv() {
+                if let Ok(line) = serde_json::to_string(&msg) {
+                    if writeln!(stdin, "{line}").is_err() || stdin.flush().is_err() {
+                        break;
+                    }
+                }
+            }
+        })
+        .ok();
+
+    // Reader thread: dispatches OverlayAction lines from child stdout back into Grain.
+    let app_for_reader = app.clone();
+    std::thread::Builder::new()
+        .name("grain-overlay-rx".into())
+        .spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        match serde_json::from_str::<OverlayAction>(trimmed) {
+                            Ok(action) => handle_action(&app_for_reader, action),
+                            Err(err) => debug!("[GRAIN] invalid overlay action JSON: {err}"),
+                        }
+                    }
+                }
+            }
+        })
+        .ok();
+
+    let _ = tx.try_send(build_configure_message(app));
+    info!("[GRAIN] native Slint dictation overlay started ({})", bin.display());
+    Some(WorkerHandle { tx, child })
+}
+
+fn handle_action(app: &AppHandle, action: OverlayAction) {
+    match action {
+        OverlayAction::Ready => {
+            debug!("[GRAIN] native Slint dictation overlay ready");
+        }
+        OverlayAction::Cancel => {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                crate::grain_overlay::overlay_cancel_internal(&handle);
+            });
+        }
+        OverlayAction::ResolveDictionary { id, save } => {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Err(err) =
+                    crate::grain_overlay::resolve_dictionary_from_native(&handle, id, save)
+                {
+                    warn!("[GRAIN] dictionary suggestion save failed: {err}");
+                    send_if_running(HostMessage::OfferFailed {
+                        kind: OfferKind::Dictionary,
+                        id,
+                    });
+                }
+            });
+        }
+        OverlayAction::ResolveClipboard { id, copy } => {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Err(err) =
+                    crate::paste_catch::resolve_clipboard_offer_from_native(&handle, id, copy)
+                {
+                    warn!("[GRAIN] clipboard offer copy failed: {err}");
+                    send_if_running(HostMessage::OfferFailed {
+                        kind: OfferKind::Clipboard,
+                        id,
+                    });
+                }
+            });
+        }
+    }
+}
+
+fn ensure_running_and_send(app: &AppHandle, msg: HostMessage) -> bool {
+    let mut guard = worker_slot().lock().unwrap();
+    if let Some(ref mut w) = *guard {
+        if w.child.try_wait().ok().flatten().is_some() {
+            *guard = None;
+        }
+    }
+    if guard.is_none() {
+        *guard = spawn_worker(app);
+    }
+    if let Some(ref w) = *guard {
+        if w.tx.try_send(msg).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
+fn send_if_running(msg: HostMessage) {
+    let guard = worker_slot().lock().unwrap();
+    if let Some(ref w) = *guard {
+        let _ = w.tx.try_send(msg);
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn to_payload(
+    p: &OverlayPresentation,
+    icon_rgba_b64: Option<&str>,
+    icon_update: bool,
+) -> OverlayStatePayload {
+    let now = now_ms();
+    OverlayStatePayload {
+        visible: p.visible,
+        state: p.state.clone(),
+        ready: p.ready,
+        session_id: p.session_id,
+        prompt_recording: p.prompt_recording,
+        app_icon_enabled: p.app_icon_enabled,
+        icon_rgba_b64: if icon_update {
+            icon_rgba_b64.map(str::to_owned)
+        } else {
+            None
+        },
+        icon_update,
+        icon_width: PILL_ICON_PX as u32,
+        icon_height: PILL_ICON_PX as u32,
+        notice: p.notice.clone(),
+        dictionary: p.dictionary.as_ref().map(|d| DictionaryOfferPayload {
+            id: d.id,
+            original: d.original.clone(),
+            corrected: d.corrected.clone(),
+            remaining_ms: d.expires_at_ms.map(|exp| exp.saturating_sub(now)),
+        }),
+        clipboard_offer: p.clipboard_offer.as_ref().map(|c| ClipboardOfferPayload {
+            id: c.id,
+            remaining_ms: c.expires_at_ms.saturating_sub(now),
+        }),
+        committed: p.committed.clone(),
+        tentative: p.tentative.clone(),
+        working: p.working,
+        work_kind: p.work_kind.clone(),
+    }
+}
+
+/// Start the resident Slint overlay worker when overlays are enabled, or keep
+/// zero process/RAM overhead when `overlay_style == None`.
+pub fn init(app: &AppHandle) {
+    if !is_active() {
+        return;
+    }
+    if settings::get_settings(app).overlay_style == OverlayStyle::None {
+        return;
+    }
+    let mut guard = worker_slot().lock().unwrap();
+    if guard.is_none() {
+        *guard = spawn_worker(app);
+    }
+}
+
+/// Push updated edge/close-button/language settings to the running worker.
+pub fn sync_config(app: &AppHandle) {
+    if !is_active() {
+        return;
+    }
+    if settings::get_settings(app).overlay_style == OverlayStyle::None {
+        shutdown();
+        return;
+    }
+    send_if_running(build_configure_message(app));
+}
+
+/// Show the overlay with the latest Grain presentation and computed window bounds.
+pub fn show(app: &AppHandle, state: &str, placement: Option<WindowPlacement>) {
+    if !is_active() {
+        return;
+    }
+    if settings::get_settings(app).overlay_style == OverlayStyle::None {
+        return;
+    }
+    let (mut presentation, icon_b64) = crate::grain_overlay::snapshot_for_native(app);
+    presentation.visible = true;
+    if presentation.state.is_empty() || matches!(state, "recording" | "streaming" | "transcribing" | "processing" | "dictionary" | "copy") {
+        presentation.state = state.to_string();
+    }
+    let payload = to_payload(&presentation, icon_b64.as_deref(), true);
+    let _ = ensure_running_and_send(
+        app,
+        HostMessage::Show {
+            placement,
+            state: payload,
+        },
+    );
+}
+
+/// Push a Grain presentation update (text, working, ready, prompt tint, icon, offers).
+pub fn publish(
+    presentation: &OverlayPresentation,
+    icon_rgba_b64: Option<&str>,
+    icon_update: bool,
+) {
+    if !is_active() {
+        return;
+    }
+    let payload = to_payload(presentation, icon_rgba_b64, icon_update);
+    send_if_running(HostMessage::Update {
+        state: payload,
+        placement: None,
+    });
+}
+
+/// Show a Handy dictation notice (error/warning) using the localized title.
+pub fn show_notice(app: &AppHandle, notice: &Notice, state: &str, placement: Option<WindowPlacement>) {
+    if !is_active() {
+        return;
+    }
+    if settings::get_settings(app).overlay_style == OverlayStyle::None {
+        return;
+    }
+    let settings = settings::get_settings(app);
+    let tray_strings = crate::tray_i18n::get_tray_translations(Some(settings.app_language));
+    let label = notice.code.tray_title(&tray_strings).to_string();
+    let payload = OverlayStatePayload {
+        visible: true,
+        state: state.to_string(),
+        notice: Some(label),
+        ..Default::default()
+    };
+    let _ = ensure_running_and_send(
+        app,
+        HostMessage::Show {
+            placement,
+            state: payload,
+        },
+    );
+}
+
+/// Push updated live stream text directly (covers Handy's native streaming path
+/// as well as Grain's rolling path).
+pub fn on_stream_text(app: &AppHandle, committed: &str, tentative: &str) {
+    if !is_active() {
+        return;
+    }
+    crate::grain_overlay::update_stream_text_from_event(app, committed, tentative);
+}
+
+/// Push streaming working phase (`transcribing` / `polishing`).
+pub fn on_stream_phase(app: &AppHandle, working: bool, work_kind: Option<&str>) {
+    if !is_active() {
+        return;
+    }
+    crate::grain_overlay::update_stream_phase_from_event(app, working, work_kind);
+}
+
+/// Notify overlay of model load start/finish for the 2-second slow-load notice.
+pub fn set_model_loading(loading: bool) {
+    if !is_active() {
+        return;
+    }
+    send_if_running(HostMessage::SetModelLoading { loading });
+}
+
+/// Reposition the overlay window when placement settings change.
+pub fn update_placement(placement: WindowPlacement) {
+    if !is_active() {
+        return;
+    }
+    send_if_running(HostMessage::SetPlacement { placement });
+}
+
+/// Forward mic amplitude (single RMS float, non-blocking).
+pub fn emit_levels(levels: &[f32]) {
+    if !is_active() {
+        return;
+    }
+    let amplitude = audio_amplitude(levels);
+    send_if_running(HostMessage::MicLevel { amplitude });
+}
+
+/// Hide the overlay with its smooth exit animation (worker stays resident at ~1 MB).
+pub fn hide() {
+    if !is_active() {
+        return;
+    }
+    send_if_running(HostMessage::Hide);
+}
+
+/// Cleanly terminate the overlay worker (used on app exit or when OverlayStyle::None).
+pub fn shutdown() {
+    let mut guard = worker_slot().lock().unwrap();
+    if let Some(mut w) = guard.take() {
+        let _ = w.tx.try_send(HostMessage::Shutdown);
+        drop(w.tx);
+        let _ = w.child.kill();
+        let _ = w.child.wait();
+    }
+}

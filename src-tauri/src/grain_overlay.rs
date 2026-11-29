@@ -37,6 +37,10 @@ fn ensure_window(app: &AppHandle) {
     if crate::settings::get_settings(app).overlay_style == crate::settings::OverlayStyle::None {
         return;
     }
+    if crate::grain_slint_overlay::is_active() {
+        crate::grain_slint_overlay::init(app);
+        return;
+    }
     OVERLAY_USE.fetch_add(1, Ordering::AcqRel);
     if app.get_webview_window(OVERLAY_LABEL).is_none() {
         crate::overlay::create_recording_overlay(app);
@@ -262,12 +266,75 @@ impl OverlayPresentation {
 #[derive(Default)]
 pub struct OverlayContext {
     presentation: Mutex<OverlayPresentation>,
+    icon_rgba_b64: Mutex<Option<String>>,
     notice_generation: AtomicU64,
     capture_generation: AtomicU64,
 }
 
 fn publish(app: &AppHandle, value: &OverlayPresentation) {
+    if crate::grain_slint_overlay::is_active() {
+        crate::grain_slint_overlay::publish(value, None, false);
+        return;
+    }
     let _ = app.emit_to("recording_overlay", "grain-overlay-context", value);
+}
+
+fn publish_icon(app: &AppHandle, value: &OverlayPresentation, icon_rgba_b64: Option<&str>) {
+    if crate::grain_slint_overlay::is_active() {
+        crate::grain_slint_overlay::publish(value, icon_rgba_b64, true);
+        return;
+    }
+    let _ = app.emit_to("recording_overlay", "grain-overlay-context", value);
+}
+
+pub(crate) fn snapshot_for_native(app: &AppHandle) -> (OverlayPresentation, Option<String>) {
+    let settings = crate::settings::get_settings(app);
+    let Some(ctx) = app.try_state::<OverlayContext>() else {
+        return (OverlayPresentation::default(), None);
+    };
+    let mut presentation = ctx.presentation.lock().unwrap().clone();
+    presentation.app_icon_enabled = settings.pill_show_app_icon;
+    let icon_b64 = ctx.icon_rgba_b64.lock().unwrap().clone();
+    (presentation, icon_b64)
+}
+
+pub(crate) fn update_stream_text_from_event(app: &AppHandle, committed: &str, tentative: &str) {
+    let handle = app.clone();
+    let committed = committed.to_string();
+    let tentative = tentative.to_string();
+    let _ = app.run_on_main_thread(move || {
+        let Some(ctx) = handle.try_state::<OverlayContext>() else {
+            return;
+        };
+        let mut value = ctx.presentation.lock().unwrap();
+        if value.visible && value.state == "streaming" {
+            value.committed = committed;
+            value.tentative = tentative;
+            publish(&handle, &value);
+        }
+    });
+}
+
+pub(crate) fn update_stream_phase_from_event(
+    app: &AppHandle,
+    working: bool,
+    work_kind: Option<&str>,
+) {
+    let handle = app.clone();
+    let work_kind = work_kind.map(str::to_owned);
+    let _ = app.run_on_main_thread(move || {
+        let Some(ctx) = handle.try_state::<OverlayContext>() else {
+            return;
+        };
+        let mut value = ctx.presentation.lock().unwrap();
+        if value.visible && value.state == "streaming" {
+            value.working = working;
+            if let Some(kind) = work_kind {
+                value.work_kind = kind;
+            }
+            publish(&handle, &value);
+        }
+    });
 }
 
 /// Called only after the recorder accepted the split; stale queued feedback
@@ -355,7 +422,11 @@ fn show_capture_main(app: &AppHandle, live_preview: bool) {
 
 pub fn mark_ready(app: &AppHandle) {
     if let Some(ctx) = app.try_state::<OverlayContext>() {
-        ctx.presentation.lock().unwrap().ready = true;
+        let mut value = ctx.presentation.lock().unwrap();
+        value.ready = true;
+        if crate::grain_slint_overlay::is_active() {
+            publish(app, &value);
+        }
     }
 }
 
@@ -417,7 +488,11 @@ pub fn on_event(app: &AppHandle, event: &DaemonEvent) {
 fn on_event_main(app: &AppHandle, event: &DaemonEvent) {
     match event {
         DaemonEvent::OverlayConfig { position } => {
-            let _ = app.emit_to("recording_overlay", "grain-overlay-position", position);
+            if crate::grain_slint_overlay::is_active() {
+                crate::grain_slint_overlay::sync_config(app);
+            } else {
+                let _ = app.emit_to("recording_overlay", "grain-overlay-position", position);
+            }
         }
         _ => {}
     }
@@ -510,10 +585,17 @@ fn on_event_main(app: &AppHandle, event: &DaemonEvent) {
                 expiry = Some(ctx.notice_generation.fetch_add(1, Ordering::AcqRel) + 1);
             }
             DaemonEvent::PillIcon { rgba } => {
-                value.icon = rgba
-                    .as_ref()
-                    .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
-                    .and_then(|rgba| crate::pill_icon::png_data_url(&rgba));
+                *ctx.icon_rgba_b64.lock().unwrap() = rgba.clone();
+                if crate::grain_slint_overlay::is_active() {
+                    publish_icon(app, &value, rgba.as_deref());
+                } else {
+                    value.icon = rgba
+                        .as_ref()
+                        .and_then(|data| {
+                            base64::engine::general_purpose::STANDARD.decode(data).ok()
+                        })
+                        .and_then(|rgba| crate::pill_icon::png_data_url(&rgba));
+                }
             }
             DaemonEvent::AsrStreamText {
                 session_id,
@@ -673,6 +755,20 @@ fn finish_dictionary_suggestion(
     Ok(())
 }
 
+/// [GRAIN] Native Slint overlay resolution path (bypasses WebView label check).
+pub(crate) fn resolve_dictionary_from_native(
+    app: &AppHandle,
+    id: u32,
+    save: bool,
+) -> Result<(), String> {
+    let resolution = if save {
+        DictionaryResolution::Save
+    } else {
+        DictionaryResolution::Decline
+    };
+    finish_dictionary_suggestion(app, id, resolution)
+}
+
 #[tauri::command]
 #[specta::specta]
 pub fn resolve_dictionary_suggestion(
@@ -729,11 +825,15 @@ pub fn change_pill_hide_close_button_setting(app: AppHandle, hidden: bool) -> Re
     app.state::<std::sync::Arc<grain_core::AppContext>>()
         .update_settings(|settings| settings.pill_hide_close_button = hidden)
         .map_err(|error| error.to_string())?;
-    let _ = app.emit_to(
-        "recording_overlay",
-        "grain-overlay-compact-close-hidden",
-        hidden,
-    );
+    if crate::grain_slint_overlay::is_active() {
+        crate::grain_slint_overlay::sync_config(&app);
+    } else {
+        let _ = app.emit_to(
+            "recording_overlay",
+            "grain-overlay-compact-close-hidden",
+            hidden,
+        );
+    }
     Ok(())
 }
 
@@ -757,15 +857,23 @@ pub fn change_overlay_style_setting(
         value.clipboard_offer = None;
         drop(value);
         crate::overlay::hide_recording_overlay(&app);
+        crate::grain_slint_overlay::shutdown();
+    } else {
+        crate::grain_slint_overlay::init(&app);
+        crate::grain_slint_overlay::sync_config(&app);
     }
     Ok(())
+}
+
+pub(crate) fn overlay_cancel_internal(app: &AppHandle) {
+    crate::utils::cancel_current_operation(app);
+    crate::grain_actions::cancel_session(app);
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn overlay_cancel(app: AppHandle) {
-    crate::utils::cancel_current_operation(&app);
-    crate::grain_actions::cancel_session(&app);
+    overlay_cancel_internal(&app);
 }
 
 static LAST_PUBLIC_LEVEL: AtomicU64 = AtomicU64::new(0);
