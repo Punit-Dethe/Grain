@@ -10,8 +10,10 @@ import {
   type RefObject,
 } from "react";
 import {
+  Braces,
   Check,
   ChevronRight,
+  ListChecks,
   Copy,
   Eye,
   EyeOff,
@@ -196,6 +198,40 @@ function bindingChanges(draft: Draft, row: Connection) {
     (draft.transport === "remote" &&
       draft.authentication !== row.authentication)
   );
+}
+
+type Bundle = { json: string; names: string[] } | { error: string } | null;
+
+/** Reads pasted JSON as people copy it: a client's whole config file, its
+ * `mcpServers` (or VS Code `servers`) block, or the bare map of servers. The
+ * backend import takes only `{ "mcpServers": {...} }`, so it is rebuilt here. */
+function bundleOf(text: string): Bundle {
+  if (!text.trim()) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch (reason) {
+    return { error: `Not valid JSON: ${messageOf(reason)}` };
+  }
+  const isObject = (item: unknown): item is Record<string, unknown> =>
+    typeof item === "object" && item !== null && !Array.isArray(item);
+  if (!isObject(value)) return { error: "Expected a JSON object { … }." };
+  const key = "mcpServers" in value ? "mcpServers" : "servers";
+  let servers = value[key];
+  if (servers === undefined) {
+    if ("command" in value || "url" in value || "serverUrl" in value)
+      return {
+        error:
+          'Give the server a name: { "mcpServers": { "my-server": { … } } }',
+      };
+    servers = value;
+  }
+  if (!isObject(servers) || !Object.keys(servers).length)
+    return { error: `"${key}" has no servers in it.` };
+  return {
+    json: JSON.stringify({ [key]: servers }),
+    names: Object.keys(servers),
+  };
 }
 
 /** Display only: the command as a person would type it. */
@@ -443,30 +479,29 @@ export function McpConnections({
           <div className="mcp-row-actions">
             {!signIn && (
               <button
-                className="button ghost mcp-icon-button ext-quiet-action"
+                className="mcp-action"
                 type="button"
-                title="Test connection"
                 aria-label={`Test ${row.name}`}
-                data-busy={testing || undefined}
                 disabled={disabled}
                 onClick={() => test(row)}
               >
                 {testing ? (
-                  <Loader2 size={15} className="mcp-spin" aria-hidden="true" />
+                  <Loader2 size={13} className="mcp-spin" aria-hidden="true" />
                 ) : (
-                  <Zap size={15} aria-hidden="true" />
+                  <Zap size={13} aria-hidden="true" />
                 )}
+                {testing ? "Testing" : "Test"}
               </button>
             )}
             <button
-              className="button ghost mcp-icon-button ext-quiet-action"
+              className="mcp-action"
               type="button"
-              title="Settings"
-              aria-label={`Settings for ${row.name}`}
+              aria-label={`Edit ${row.name}`}
               disabled={disabled}
               onClick={() => setDialog({ id: row.id })}
             >
-              <Settings2 size={15} aria-hidden="true" />
+              <Settings2 size={13} aria-hidden="true" />
+              Edit
             </button>
             {connecting === row.id ? (
               <button
@@ -736,7 +771,9 @@ function ServerDialog({
       "form",
       async () => {
         if (pasting) {
-          unwrapResult(await commands.mcpConnectionImportBundle(config));
+          if (!bundle || "error" in bundle)
+            throw new Error(bundle?.error ?? "Paste a config first.");
+          unwrapResult(await commands.mcpConnectionImportBundle(bundle.json));
         } else {
           const { json, env } = definitionOf(draft, row);
           unwrapResult(
@@ -787,6 +824,7 @@ function ServerDialog({
       window.setTimeout(() => setCopied(false), 1600);
     });
 
+  const bundle = pasting ? bundleOf(config) : null;
   const resets = row !== null && !pasting && bindingChanges(draft, row);
   const advancedSummary = [
     draft.cwd.trim() && "working folder",
@@ -813,51 +851,16 @@ function ServerDialog({
         aria-describedby={`${id}-description`}
       >
         <header className="mcp-dialog-head">
-          <span className="ext-logo mcp-dialog-logo">
-            <TransportIcon
-              transport={pasting ? "stdio" : draft.transport}
-              size={18}
-            />
-          </span>
           <div className="mcp-dialog-heading">
             <h2 id={`${id}-title`}>
-              {row ? row.name : pasting ? "Paste a config" : "Add MCP server"}
+              {row ? `Edit ${row.name}` : "Add MCP server"}
             </h2>
             <p id={`${id}-description`}>
-              {row ? (
-                "Change how Grain reaches this server."
-              ) : pasting ? (
-                <>
-                  Every server in it is added, switched off.{" "}
-                  <button
-                    type="button"
-                    className="mcp-link"
-                    disabled={disabled}
-                    onClick={() => {
-                      setPasting(false);
-                      setError(null);
-                    }}
-                  >
-                    Fill in a form instead
-                  </button>
-                </>
-              ) : (
-                <>
-                  Add one server, or{" "}
-                  <button
-                    type="button"
-                    className="mcp-link"
-                    disabled={disabled}
-                    onClick={() => {
-                      setPasting(true);
-                      setError(null);
-                    }}
-                  >
-                    paste a config
-                  </button>{" "}
-                  from Claude Desktop, Cursor or VS Code.
-                </>
-              )}
+              {row
+                ? "Change how Grain reaches this server."
+                : pasting
+                  ? "Paste a config from Claude Desktop, Cursor, VS Code or a server's README."
+                  : "Fill in the details, or switch to JSON to paste a config."}
             </p>
           </div>
           <button
@@ -869,18 +872,54 @@ function ServerDialog({
           >
             <X size={16} aria-hidden="true" />
           </button>
+          {!row && (
+            <div
+              className="segmented mcp-segmented mcp-mode"
+              role="group"
+              aria-label="How to add"
+            >
+              {[
+                [false, "Form"],
+                [true, "JSON"],
+              ].map(([json, label]) => (
+                <button
+                  key={String(label)}
+                  type="button"
+                  className={pasting === json ? "active" : ""}
+                  aria-pressed={pasting === json}
+                  disabled={disabled}
+                  onClick={() => {
+                    setPasting(Boolean(json));
+                    setError(null);
+                  }}
+                >
+                  {json ? (
+                    <Braces size={14} aria-hidden="true" />
+                  ) : (
+                    <ListChecks size={14} aria-hidden="true" />
+                  )}
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
         </header>
 
         <div className="mcp-dialog-body">
           <form id={formId} className="mcp-form" onSubmit={save}>
             {pasting ? (
               <label className="mcp-field">
-                <span className="mcp-field-label">Config</span>
+                <span className="mcp-field-label">
+                  Config
+                  <span className="mcp-field-aside">
+                    Values under "env" go to the system vault
+                  </span>
+                </span>
                 <textarea
                   data-paste-focus
-                  className="mcp-input mcp-code"
+                  className="mcp-input mcp-code mcp-json"
                   required
-                  rows={11}
+                  rows={12}
                   maxLength={65536}
                   spellCheck={false}
                   placeholder={CONFIG_EXAMPLE}
@@ -888,9 +927,25 @@ function ServerDialog({
                   disabled={disabled}
                   onChange={(event) => setConfig(event.target.value)}
                 />
-                <span className="mcp-hint">
-                  Paste the whole "mcpServers" block. Values under "env" go to
-                  the system vault, never to disk.
+                <span
+                  className="mcp-json-check"
+                  data-tone={
+                    !bundle ? undefined : "error" in bundle ? "error" : "on"
+                  }
+                  role="status"
+                >
+                  {!bundle ? (
+                    'Paste the whole file, the "mcpServers" block, or just the servers inside it.'
+                  ) : "error" in bundle ? (
+                    bundle.error
+                  ) : (
+                    <>
+                      <Check size={13} strokeWidth={2.4} aria-hidden="true" />
+                      {bundle.names.length === 1
+                        ? `1 server: ${bundle.names[0]}`
+                        : `${bundle.names.length} servers: ${bundle.names.join(", ")}`}
+                    </>
+                  )}
                 </span>
               </label>
             ) : (
@@ -1352,7 +1407,11 @@ function ServerDialog({
                 Saving
               </>
             ) : pasting ? (
-              "Add servers"
+              bundle && "names" in bundle && bundle.names.length > 1 ? (
+                `Add ${bundle.names.length} servers`
+              ) : (
+                "Add server"
+              )
             ) : row ? (
               "Save changes"
             ) : (

@@ -7,13 +7,17 @@
   --mcp-warn: #e3b46a;
   --mcp-error: var(--danger);
   --mcp-field: var(--bg-3);
+  --mcp-field-hover: #343434;
+  --mcp-field-focus: var(--bg-4);
 }
 
 html[data-theme="light"] :is(.mcp-section, .mcp-dialog) {
   --mcp-on: #2f8655;
   --mcp-warn: #a26a12;
   --mcp-error: #b23a3a;
-  --mcp-field: var(--bg-0);
+  --mcp-field: var(--bg-1);
+  --mcp-field-hover: #f0eee8;
+  --mcp-field-focus: var(--bg-3);
 }
 
 /* Rows ------------------------------------------------------------------ */
@@ -116,12 +120,57 @@ html[data-theme="light"] :is(.mcp-section, .mcp-dialog) {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 2px;
+  gap: 6px;
+}
+
+.mcp-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--bg-3);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 560;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease-out,
+    color 140ms ease-out;
+}
+
+.mcp-action svg {
+  color: var(--text-3);
+}
+
+.mcp-action:hover:not(:disabled) {
+  background: var(--bg-4);
+  color: var(--text-1);
+}
+
+.mcp-action:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.mcp-action:focus-visible {
+  outline: 2px solid var(--accent-focus);
+  outline-offset: 1px;
+}
+
+html[data-theme="light"] .mcp-action {
+  background: var(--bg-0);
+  box-shadow: 0 0 0 1px var(--hairline-soft);
+}
+
+html[data-theme="light"] .mcp-action:hover:not(:disabled) {
+  background: var(--bg-3);
 }
 
 .mcp-row-actions > label,
 .mcp-row-actions > .mcp-pill {
-  margin-left: 8px;
+  margin-left: 6px;
 }
 
 .mcp-icon-button {
@@ -144,10 +193,6 @@ html[data-theme="light"] :is(.mcp-section, .mcp-dialog) {
 .mcp-icon-button:focus-visible {
   outline: 2px solid var(--accent-focus);
   outline-offset: 1px;
-}
-
-.mcp-icon-button[data-busy] {
-  opacity: 1;
 }
 
 .mcp-pill {
@@ -188,7 +233,6 @@ html[data-theme="light"] :is(.mcp-section, .mcp-dialog) {
   padding: 12px 12px 12px 0;
   border-radius: 11px;
   background: var(--bg-1);
-  box-shadow: inset 0 0 0 1px var(--hairline-soft);
   color: var(--text-2);
   font-size: 12.5px;
   animation: mcp-note-in 220ms var(--ease-out) both;
@@ -201,9 +245,7 @@ html[data-theme="light"] :is(.mcp-section, .mcp-dialog) {
 }
 
 .mcp-note[data-tone="error"] {
-  background: color-mix(in srgb, var(--mcp-error) 7%, var(--bg-1));
-  box-shadow: inset 0 0 0 1px
-    color-mix(in srgb, var(--mcp-error) 22%, transparent);
+  background: color-mix(in srgb, var(--mcp-error) 9%, var(--bg-1));
 }
 
 .mcp-note[data-tone="error"] > svg {
@@ -352,21 +394,18 @@ html[data-theme="light"] .mcp-dialog {
 
 .mcp-dialog-head {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
-  gap: 14px;
-  padding: 22px 22px 18px 24px;
+  gap: 16px 14px;
+  padding: 22px 22px 20px 24px;
 }
 
-.mcp-dialog-logo {
-  width: 38px;
-  height: 38px;
-  border-radius: 11px;
-  color: var(--text-2);
+.mcp-mode {
+  grid-column: 1 / -1;
 }
 
 .mcp-dialog-heading h2 {
-  margin: 1px 0 0;
+  margin: 2px 0 0;
   overflow: hidden;
   color: var(--text-1);
   font-size: 16.5px;
@@ -389,13 +428,16 @@ html[data-theme="light"] .mcp-dialog {
   height: 28px;
   place-items: center;
   border-radius: 50%;
-  background: var(--bg-3);
+  background: transparent;
   color: var(--text-3);
   cursor: pointer;
-  transition: color 140ms ease-out;
+  transition:
+    color 140ms ease-out,
+    background-color 140ms ease-out;
 }
 
 .mcp-dialog-close:hover:not(:disabled) {
+  background: var(--bg-3);
   color: var(--text-1);
 }
 
@@ -408,7 +450,7 @@ html[data-theme="light"] .mcp-dialog {
   display: grid;
   align-content: start;
   gap: 20px;
-  padding: 2px 24px 22px;
+  padding: 0 24px 24px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -471,23 +513,23 @@ html[data-theme="light"] .mcp-dialog {
   font-weight: 400;
 }
 
-.mcp-input {
+.grain-root .mcp-input {
   width: 100%;
   min-height: 38px;
   padding: 9px 12px;
   border: 0;
   border-radius: 10px;
   background: var(--mcp-field);
-  box-shadow: inset 0 0 0 1px var(--hairline-soft);
+  box-shadow: none;
   color: var(--text-1);
   font-size: 13px;
   line-height: 1.45;
   outline: none;
-  transition: box-shadow 140ms ease-out;
+  transition: background-color 140ms ease-out;
 }
 
-html[data-theme="light"] .mcp-input {
-  box-shadow: inset 0 0 0 1px var(--hairline);
+.mcp-input:hover:not(:disabled, [readonly]) {
+  background: var(--mcp-field-hover);
 }
 
 .mcp-input::placeholder {
@@ -496,10 +538,13 @@ html[data-theme="light"] .mcp-input {
   opacity: 0.5;
 }
 
-.mcp-input:focus-visible {
-  box-shadow:
-    inset 0 0 0 1px var(--accent-focus),
-    0 0 0 3px var(--accent-soft);
+/* The app draws a glow ring around every focused field (app.css, !important);
+   here focus only lifts the fill, so typing never boxes the field in. */
+.grain-root .mcp-input:focus,
+.grain-root .mcp-input:focus-visible {
+  background: var(--mcp-field-focus);
+  box-shadow: none !important;
+  outline: none;
 }
 
 .mcp-input[readonly] {
@@ -511,9 +556,34 @@ textarea.mcp-input {
   resize: vertical;
 }
 
-.mcp-code {
+.grain-root .mcp-code {
   font-family: var(--font-mono);
   font-size: 12px;
+}
+
+.mcp-json {
+  min-height: 228px;
+  line-height: 1.6;
+  tab-size: 2;
+}
+
+/* Live read of the pasted JSON: what will be added, or what is wrong. */
+.mcp-json-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 18px;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.mcp-json-check[data-tone="on"] {
+  color: var(--mcp-on);
+}
+
+.mcp-json-check[data-tone="error"] {
+  color: var(--mcp-error);
 }
 
 .mcp-hint {
@@ -547,12 +617,7 @@ textarea.mcp-input {
 /* Folded extras */
 
 .mcp-disclosure {
-  border-radius: 11px;
-  box-shadow: inset 0 0 0 1px var(--hairline-soft);
-}
-
-html[data-theme="light"] .mcp-disclosure {
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  margin-top: -2px;
 }
 
 .mcp-disclosure-toggle {
@@ -560,9 +625,9 @@ html[data-theme="light"] .mcp-disclosure {
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 40px;
-  padding: 0 12px;
-  border-radius: 11px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: 8px;
   background: none;
   color: var(--text-2);
   font-size: 12.5px;
@@ -582,7 +647,7 @@ html[data-theme="light"] .mcp-disclosure {
 
 .mcp-disclosure-toggle:focus-visible {
   outline: 2px solid var(--accent-focus);
-  outline-offset: -2px;
+  outline-offset: 2px;
 }
 
 .mcp-disclosure-toggle > svg {
@@ -607,7 +672,8 @@ html[data-theme="light"] .mcp-disclosure {
 .mcp-disclosure-body {
   display: grid;
   gap: 14px;
-  padding: 4px 12px 14px;
+  padding: 8px 0 2px;
+  animation: mcp-note-in 200ms var(--ease-out) both;
 }
 
 .mcp-env {
@@ -676,9 +742,18 @@ html[data-theme="light"] .mcp-disclosure {
 
 .mcp-dialog-section {
   display: grid;
-  gap: 10px;
-  padding-top: 18px;
-  border-top: 1px solid var(--hairline-soft);
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--mcp-field);
+}
+
+.mcp-dialog-section .mcp-input {
+  background: var(--bg-1);
+}
+
+html[data-theme="light"] .mcp-dialog-section .mcp-input {
+  background: var(--bg-0);
 }
 
 .mcp-account {
@@ -731,8 +806,7 @@ html[data-theme="light"] .mcp-disclosure {
 /* Notice and footer */
 
 .mcp-dialog-notice {
-  padding: 12px 24px;
-  border-top: 1px solid var(--hairline-soft);
+  padding: 0 24px 14px;
 }
 
 .mcp-alert {
@@ -747,8 +821,8 @@ html[data-theme="light"] .mcp-disclosure {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 14px 18px 16px 18px;
-  border-top: 1px solid var(--hairline-soft);
+  padding: 14px 20px 18px;
+  background: color-mix(in srgb, var(--bg-0) 45%, transparent);
 }
 
 .mcp-dialog-foot .button.primary {
