@@ -93,6 +93,12 @@ mod grain_window_geometry; // [GRAIN] scale-aware main-window sizing within the 
 mod helpers;
 #[path = "handy/input.rs"]
 mod input;
+#[path = "handy/language_detection/mod.rs"]
+mod language_detection;
+#[path = "handy/languages.rs"]
+mod languages;
+#[path = "handy/notices.rs"]
+mod notices;
 mod paste_catch; // [GRAIN] safety net for a dictation paste that misses the text field
 pub(crate) use grain_llm_client as llm_client;
 #[path = "handy/overlay.rs"]
@@ -118,6 +124,9 @@ mod pill_icon; // [GRAIN] pill identity — the foreground app's icon → pill
 pub mod portable;
 #[cfg(feature = "agent-harness")]
 pub use grain_agent_harness::portable;
+#[cfg(target_os = "linux")]
+#[path = "handy/primary_selection.rs"]
+mod primary_selection;
 mod prompt_record; // [GRAIN] Prompt Record: split content vs spoken AI instruction at the shortcut mark
 mod rolling; // [GRAIN] Parakeet TDT Flow capture and scheduling service
 #[path = "handy/secure_input.rs"]
@@ -130,12 +139,16 @@ mod surface_watch; // [GRAIN] follow the foreground app mid-session
 mod tdt_flow; // [GRAIN] capability-gated stateless TDT window adapter/accumulator
 #[path = "handy/transcription_coordinator.rs"]
 mod transcription_coordinator;
+#[path = "handy/transcription_hook.rs"]
+mod transcription_hook;
 #[path = "handy/tray.rs"]
 mod tray;
 #[path = "handy/tray_i18n.rs"]
 mod tray_i18n;
 #[path = "handy/utils.rs"]
 mod utils;
+#[path = "handy/webkit_renderer.rs"]
+pub mod webkit_renderer;
 
 pub use cli::CliArgs;
 pub use utils::env_flag_enabled;
@@ -147,6 +160,10 @@ mod grain_agent_probe;
 #[cfg(any(test, not(feature = "agent-harness")))]
 use specta_typescript::{BigIntExportBehavior, Typescript};
 use tauri_specta::{collect_commands, collect_events, Builder};
+#[cfg(target_os = "linux")]
+pub use utils::apply_handy_gdk_backend;
+#[cfg(target_os = "linux")]
+pub use utils::{disable_gamescope_wsi_layer, gamescope_wsi_disabled_by_handy};
 
 use env_filter::Builder as EnvFilterBuilder;
 use managers::audio::AudioRecordingManager;
@@ -454,7 +471,7 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     app_handle.manage(transcription_manager.clone());
     app_handle.manage(history_manager.clone());
     app_handle.manage(TranscriptionJobManager::new(app_handle));
-    app_handle.manage(tray::CurrentTrayIconState::new());
+    app_handle.manage(tray::TrayState::new());
     // [GRAIN] Flow owns capture scheduling but no model engine. Its serial worker
     // leases the shared TranscriptionManager model for stateless Parakeet TDT
     // windows, keeping one resident model across Batch/Flow/Native ASR.
@@ -510,7 +527,7 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     // Choose the appropriate initial icon based on theme
     let initial_icon_path = tray::get_icon_path(initial_theme, tray::TrayIconState::Idle, false);
 
-    let mut tray_builder = TrayIconBuilder::new()
+    let mut tray_builder = TrayIconBuilder::with_id("handy")
         .icon(
             Image::from_path(
                 app_handle
@@ -561,6 +578,9 @@ fn initialize_core_logic(app_handle: &AppHandle) {
                 // Full explanation lives in the settings-window banner
                 show_main_window(app);
             }
+            "notice" => {
+                show_main_window(app);
+            }
             "copy_last_transcript" => {
                 tray::copy_last_transcript(app);
             }
@@ -605,8 +625,19 @@ fn initialize_core_logic(app_handle: &AppHandle) {
                             log::error!("Failed to switch model via tray: {}", e);
                         }
                     }
-                    tray::update_tray_menu(&app_clone, None);
+                    tray::update_tray_menu(&app_clone);
                 });
+            }
+            id if id.starts_with("language_select:") => {
+                let language = id.strip_prefix("language_select:").unwrap().to_string();
+                if let Err(e) =
+                    shortcut::change_selected_language_setting(app.clone(), language.clone())
+                {
+                    log::error!("Failed to switch language via tray: {}", e);
+                    return;
+                }
+                log::info!("Language switched to {} via tray.", language);
+                tray::rebuild_tray_menu(app);
             }
             _ => {}
         })
@@ -615,7 +646,7 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     app_handle.manage(tray);
 
     // Initialize tray menu with idle state
-    utils::update_tray_menu(app_handle, None);
+    utils::update_tray_menu(app_handle);
 
     // Apply show_tray_icon setting
     let settings = settings::get_settings(app_handle);
@@ -626,8 +657,16 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     // Refresh tray menu when model state changes
     let app_handle_for_listener = app_handle.clone();
     app_handle.listen("model-state-changed", move |_| {
-        tray::update_tray_menu(&app_handle_for_listener, None);
+        tray::update_tray_menu(&app_handle_for_listener);
     });
+    // A download or delete can change what the language submenu offers (the
+    // language detector arriving makes Auto usable).
+    for event in ["model-download-complete", "model-deleted"] {
+        let app_handle_for_listener = app_handle.clone();
+        app_handle.listen(event, move |_| {
+            tray::update_tray_menu(&app_handle_for_listener);
+        });
+    }
 
     // Apply the autostart preference (SMAppService login item on macOS 13+,
     // tauri-plugin-autostart elsewhere)
@@ -1052,6 +1091,14 @@ pub fn run(cli_args: CliArgs) {
             } else if args.iter().any(|a| a == "--cancel") {
                 crate::utils::cancel_current_operation(app);
             } else {
+                // A second process was launched without remote-control flags
+                // (e.g. the binary run from a shell). On macOS, relaunching the
+                // bundle from Spotlight/Finder/Dock does not start a process —
+                // it arrives as RunEvent::Reopen below — but treat this the
+                // same way: raise the window and recreate a possibly vanished
+                // tray icon (#1948).
+                #[cfg(target_os = "macos")]
+                tray::recreate_tray_icon(app);
                 show_main_window(app);
             }
         }));
@@ -1073,6 +1120,7 @@ pub fn run(cli_args: CliArgs) {
             Some(vec![]),
         ))
         .manage(cli_args.clone())
+        .manage(notices::NoticeStore::default())
         .manage(grain_update::UpdateState::default())
         .setup(move |app| {
             specta_builder.mount_events(app);
@@ -1180,6 +1228,8 @@ pub fn run(cli_args: CliArgs) {
             // Without this the flag stays at its `false` default until debug mode
             // is toggled, so a user who already had it enabled opens the viewer to
             // an empty panel.
+            // Build the runtime first: its Trace logs would re-enter spawn() mid-init and deadlock.
+            let _ = tauri::async_runtime::handle();
             WEBVIEW_LOG_STREAMING.store(
                 settings.debug_mode
                     || (cfg!(feature = "agent-harness") && settings.extension_developer_mode),
@@ -1254,6 +1304,20 @@ pub fn run(cli_args: CliArgs) {
                 let _ = commands::initialize_enigo(app_handle.clone());
             }
 
+            // Grain wasn't running, so no single-instance callback handles this
+            // flag; do it here (Handy #2557). Must stay at the end of setup():
+            // recording starts immediately and needs the managers, tray and
+            // overlay. `--cancel` stays a no-op on a cold start.
+            if cli_args.toggle_transcription {
+                signal_handle::send_transcription_input(&app_handle, "transcribe", "CLI");
+            } else if cli_args.toggle_post_process {
+                signal_handle::send_transcription_input(
+                    &app_handle,
+                    "transcribe_with_post_process",
+                    "CLI",
+                );
+            }
+
             Ok(())
         })
         .on_window_event(|window, event| match event {
@@ -1293,8 +1357,8 @@ pub fn run(cli_args: CliArgs) {
             }
             tauri::WindowEvent::ThemeChanged(theme) => {
                 log::info!("Theme changed to: {:?}", theme);
-                // Update tray icon to match new theme, maintaining idle state
-                utils::change_tray_icon(&window.app_handle(), utils::TrayIconState::Idle);
+                // Re-apply the current tray state with the new theme's icon set
+                utils::refresh_tray_icon(window.app_handle());
                 // [GRAIN] The tray is not the only surface that follows the OS.
                 // Re-resolve and tell the pill, capsule, and every host webview
                 // at once — a no-op in effect unless the user
@@ -1327,6 +1391,19 @@ pub fn run(cli_args: CliArgs) {
     app.run(move |app, event| {
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen { .. } = &event {
+            // Fired when the already-running bundle is launched again from
+            // Spotlight/Finder or the Dock icon is clicked. If the settings
+            // window is hidden, the user is likely looking for a tray icon
+            // that vanished (#1948): recreate it. When the window is
+            // already visible this is just a focus request and the tray is
+            // left alone.
+            let window_visible = app
+                .get_webview_window("main")
+                .and_then(|w| w.is_visible().ok())
+                .unwrap_or(false);
+            if !window_visible {
+                tray::recreate_tray_icon(app);
+            }
             show_main_window(app);
         }
         if let tauri::RunEvent::Exit = &event {
@@ -1389,6 +1466,8 @@ fn command_bindings() -> Builder<tauri::Wry> {
             shortcut::change_debug_mode_setting,
             shortcut::change_word_correction_threshold_setting,
             shortcut::change_extra_recording_buffer_setting,
+            shortcut::change_language_detection_setting,
+            shortcut::change_language_detection_window_setting,
             shortcut::change_paste_delay_ms_setting,
             shortcut::change_paste_delay_after_ms_setting,
             shortcut::change_reliable_paste_setting,
@@ -1539,6 +1618,8 @@ fn command_bindings() -> Builder<tauri::Wry> {
             commands::models::get_available_models,
             commands::models::get_model_info,
             commands::models::download_model,
+            commands::models::download_language_detector,
+            commands::models::is_language_detector_downloaded,
             commands::models::delete_model,
             commands::models::cancel_download,
             commands::models::set_active_model,
@@ -1565,8 +1646,10 @@ fn command_bindings() -> Builder<tauri::Wry> {
             commands::audio::is_recording,
             commands::audio::get_microphone_channels,
             commands::audio::set_selected_channel,
+            commands::audio::change_airpods_mode_setting,
             commands::transcription::set_model_unload_timeout,
             commands::transcription::get_model_load_status,
+            commands::transcription::get_language_status,
             commands::transcription::unload_model_manually,
             commands::history::get_history_entries,
             commands::history::toggle_history_entry_saved,
@@ -1616,6 +1699,8 @@ fn command_bindings() -> Builder<tauri::Wry> {
             // Typed live-caption events used by the recording WebView.
             managers::transcription::StreamPhaseEvent,
             managers::transcription::StreamTextEvent,
+            actions::TranscriptionCompleteEvent,
+            notices::NoticesChanged,
             // [GRAIN] The webview event surface, typed. Registration alone is
             // what puts these in bindings.ts; the emit sites are untouched (and
             // most are inside handy/, which must stay byte-identical). See
