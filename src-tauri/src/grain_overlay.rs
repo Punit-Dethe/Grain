@@ -12,6 +12,60 @@ use tauri::{AppHandle, Emitter, Manager};
 /// Grain's visual clearance above Handy's platform-specific bottom placement.
 pub const BOTTOM_RAISE: f64 = 16.0;
 
+const OVERLAY_LABEL: &str = "recording_overlay";
+
+/// How long a hidden overlay WebView stays warm before it is destroyed, so
+/// back-to-back dictations show the pill instantly while an idle Grain holds
+/// no WebView (nor, with the main window closed, the WebView2 runtime) at all.
+#[cfg(not(target_os = "macos"))]
+const OVERLAY_RELEASE_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Bumped on every show; a pending release only fires if no show followed it.
+static OVERLAY_USE: AtomicU64 = AtomicU64::new(0);
+
+/// [GRAIN] Build the overlay WebView if it is not alive. Main thread only
+/// (Handy's show path). A cold WebView misses the first `show-overlay` event,
+/// so the overlay replays the presentation from `overlay_snapshot` on mount.
+pub(crate) fn ensure_window(app: &AppHandle) {
+    OVERLAY_USE.fetch_add(1, Ordering::AcqRel);
+    if app.get_webview_window(OVERLAY_LABEL).is_none() {
+        crate::overlay::create_recording_overlay(app);
+    }
+}
+
+/// Hide the overlay (Handy's fade-out), then release its WebView once it has
+/// stayed unused for `OVERLAY_RELEASE_AFTER`.
+pub(crate) fn hide_overlay(app: &AppHandle) {
+    crate::overlay::hide_recording_overlay(app);
+    schedule_release(app);
+}
+
+#[cfg(target_os = "macos")]
+fn schedule_release(_app: &AppHandle) {}
+
+#[cfg(not(target_os = "macos"))]
+fn schedule_release(app: &AppHandle) {
+    let scheduled = OVERLAY_USE.load(Ordering::Acquire);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(OVERLAY_RELEASE_AFTER).await;
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if OVERLAY_USE.load(Ordering::Acquire) != scheduled {
+                return;
+            }
+            let Some(window) = handle.get_webview_window(OVERLAY_LABEL) else {
+                return;
+            };
+            if window.is_visible().unwrap_or(true) {
+                return;
+            }
+            log::debug!("[GRAIN] releasing the idle recording overlay WebView");
+            let _ = window.destroy();
+        });
+    });
+}
+
 pub(crate) fn confirmation_dimensions(state: &str) -> Option<(f64, f64)> {
     matches!(state, "dictionary" | "copy").then_some((400.0, 176.0))
 }
@@ -242,7 +296,7 @@ pub fn hide_failed_capture(app: &AppHandle, generation: u64) {
         value.clear_capture();
         publish(&handle, &value);
         drop(value);
-        crate::overlay::hide_recording_overlay(&handle);
+        hide_overlay(&handle);
     });
 }
 
@@ -449,7 +503,7 @@ fn on_event_main(app: &AppHandle, event: &DaemonEvent) {
         crate::overlay::show_overlay_state(app, state);
     }
     if hide {
-        crate::overlay::hide_recording_overlay(app);
+        hide_overlay(app);
     }
     if let Some(generation) = expiry {
         let app = app.clone();
@@ -469,7 +523,7 @@ fn on_event_main(app: &AppHandle, event: &DaemonEvent) {
                 publish(&handle, &value);
                 drop(value);
                 if hide {
-                    crate::overlay::hide_recording_overlay(&handle);
+                    hide_overlay(&handle);
                 }
             });
         });
@@ -576,7 +630,7 @@ fn finish_dictionary_suggestion(
     publish(app, &value);
     drop(value);
     resolved?;
-    crate::overlay::hide_recording_overlay(app);
+    hide_overlay(app);
     if saved {
         let _ = app.emit(
             "settings-changed",
@@ -669,7 +723,7 @@ pub fn change_overlay_style_setting(
         value.dictionary = None;
         value.clipboard_offer = None;
         drop(value);
-        crate::overlay::hide_recording_overlay(&app);
+        hide_overlay(&app);
     }
     Ok(())
 }

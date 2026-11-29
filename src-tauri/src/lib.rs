@@ -222,10 +222,10 @@ fn build_console_filter() -> env_filter::Filter {
     builder.build()
 }
 
-/// [GRAIN] Build the main settings window (hidden). Called eagerly during
-/// setup, like upstream, so the UI is already loaded when the window is first
-/// shown; `show_main_window` only rebuilds it if it is somehow missing. Sets
-/// the portable data_directory like the original setup did.
+/// [GRAIN] Build the main settings window (hidden). Built only when it is
+/// about to be shown (`show_main_window`) and destroyed again when it is
+/// closed, so an idle Grain pays for no settings WebView. Sets the portable
+/// data_directory like the original setup did.
 fn build_main_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     let monitor = app
         .primary_monitor()
@@ -361,9 +361,9 @@ fn show_main_window(app: &AppHandle) {
             log::error!("Failed to set activation policy to Regular: {}", e);
         }
     }
-    // [GRAIN] The window is built at startup and only hidden on close; rebuild
-    // it only as a fallback if it is missing. Every reopen path (tray,
-    // single-instance, macOS Reopen) lands here.
+    // [GRAIN] The window exists only while it is open: closing destroys it,
+    // so every reopen path (tray, single-instance, macOS Reopen) builds it
+    // here. The open pays a WebView start; idle pays nothing.
     let main_window = match app.get_webview_window("main") {
         Some(w) => w,
         None => match build_main_window(app) {
@@ -464,6 +464,10 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     overlay::update_overlay_enabled_cache(
         settings::get_settings(&app_handle).overlay_style != settings::OverlayStyle::None,
     );
+    // [GRAIN] The overlay WebView is built on first use and released when idle
+    // (grain_overlay::ensure_window / hide_overlay). macOS keeps upstream's resident
+    // NSPanel, which is not safe to destroy and rebuild.
+    #[cfg(target_os = "macos")]
     overlay::create_recording_overlay(&app_handle);
     // [GRAIN] One shared reqwest::Client for outbound AI text requests.
     // reqwest::Client is designed to be cloned/shared — it manages a connection pool,
@@ -635,9 +639,11 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     // Shared recording overlay is created once during main-thread setup.
 }
 
+/// Async: the main window may need building, and building a window inside a
+/// sync command deadlocks on Windows.
 #[tauri::command]
 #[specta::specta]
-fn show_main_window_command(app: AppHandle) -> Result<(), String> {
+async fn show_main_window_command(app: AppHandle) -> Result<(), String> {
     show_main_window(&app);
     Ok(())
 }
@@ -1212,14 +1218,8 @@ pub fn run(cli_args: CliArgs) {
                 tray::set_tray_visibility(&app_handle, false);
             }
 
-            // [GRAIN] Instant open, matching upstream: build the main window
-            // now (hidden) so React has already loaded when it is first shown,
-            // instead of creating the WebView on the first tray click.
-            if app_handle.get_webview_window("main").is_none() {
-                if let Err(e) = build_main_window(&app_handle) {
-                    log::error!("Failed to create main window: {}", e);
-                }
-            }
+            // [GRAIN] No eager main window: a hidden launch keeps the WebView
+            // out of memory entirely; `show_main_window` builds it on demand.
 
             // Show main window only if not starting hidden.
             // CLI --start-hidden flag overrides the setting.
@@ -1255,7 +1255,7 @@ pub fn run(cli_args: CliArgs) {
             Ok(())
         })
         .on_window_event(|window, event| match event {
-            tauri::WindowEvent::CloseRequested { api, .. } => {
+            tauri::WindowEvent::CloseRequested { .. } => {
                 // [GRAIN] The Agent notch owns its transient shortcuts while
                 // recording, working or showing a reply.
                 if window.label() == agent::PANEL_LABEL {
@@ -1263,15 +1263,11 @@ pub fn run(cli_args: CliArgs) {
                     return;
                 }
 
-                // [GRAIN] Match upstream: closing the MAIN window hides it so the
-                // next open is instant (no WebView rebuild / React reload). Other
-                // Grain windows still close-to-destroy. With --no-tray, closing
-                // is meant to quit, so that close goes through.
-                if window.label() == "main" && !window.app_handle().state::<CliArgs>().no_tray
-                {
-                    api.prevent_close();
-                    let _ = window.hide();
-                }
+                // [GRAIN] Unlike upstream, closing the MAIN window destroys it
+                // instead of hiding it, so the settings WebView (and, once no
+                // other window uses one, the whole WebView2 runtime) leaves
+                // memory. Reopening rebuilds it. The tray keeps the process
+                // alive (ExitRequested in `run`); --no-tray closes to quit.
                 #[cfg(target_os = "macos")]
                 if window.label() == "main" {
                     let settings = get_settings(&window.app_handle());
@@ -1327,7 +1323,7 @@ pub fn run(cli_args: CliArgs) {
         if let tauri::RunEvent::Reopen { .. } = &event {
             show_main_window(app);
         }
-        // [GRAIN] Closing the settings window only hides it. Keep the
+        // [GRAIN] Closing the settings window destroys it. Keep the
         // process alive in the tray so dictation/rolling/pill keep working —
         // unless launched with --no-tray, where closing is meant to quit. The
         // tray "Quit" uses app.exit(0) alongside setting INTENTIONAL_QUIT, which bypasses this prevention.
