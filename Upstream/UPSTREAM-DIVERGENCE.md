@@ -453,10 +453,16 @@ allowlists may only shrink; `--update` refuses growth without the explicit
 `--accept-growth` review override, and strict mode never permits a shared path.
 Any frontend change in a sync is a hard failure.
 
+## Package identity
+
+Grain's Cargo package, executable, Nix modules, and CI artifacts use the Grain
+name. Preserve the CLI identity and the `Grain Portable Mode` marker when
+porting Handy changes. The NSIS template writes and checks the marker and the
+Rust portable startup path reads it. Keep them in sync.
+
 ## Repo meta (all `merge=ours` via .gitattributes)
 
-Docs (`README`, `AGENTS.md`, `CLAUDE.md`, `BUILD.md`, `CRUSH.md`,
-`CONTRIBUTING*`), `.github/workflows/**`, `tauri.conf.json` +
+Docs (`README.md`, `AGENTS.md`, `docs/`), `.github/workflows/**`, `tauri.conf.json` +
 `tauri.windows.conf.json` (identity `com.grain.app`, Grain-owned updater
 policy), lockfiles (regenerate after merges), `website/`, `docs/`,
 `Upstream/`.

@@ -14,7 +14,7 @@ Repeated fixture audio stresses memory and throughput; it is not evidence of
 speaker-recognition quality.
 
 .EXAMPLE
-pwsh scripts/grain_meet_diarize_probe.ps1 -Worker src-tauri/target/debug/handy.exe `
+pwsh scripts/grain_meet_diarize_probe.ps1 -Worker src-tauri/target/debug/grain.exe `
   -Diarizer C:/fixtures/diar_streaming_sortformer_4spk-v2.1-Q8_0.gguf `
   -Audio C:/fixtures/sortformer-2spk-mix.wav -Backend cpu -Minutes 10,60,120
 #>

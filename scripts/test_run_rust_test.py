@@ -28,7 +28,7 @@ class WindowsRustRunnerTests(unittest.TestCase):
             encoding="utf-8",
         )
         (cls.root / "deps").mkdir()
-        cls.binary = cls.root / "deps" / "handy_app_lib-runner-probe.exe"
+        cls.binary = cls.root / "deps" / "grain_app_lib-runner-probe.exe"
         subprocess.run(
             ["rustc", "--test", str(source), "-o", str(cls.binary)],
             check=True, capture_output=True, text=True, timeout=120,

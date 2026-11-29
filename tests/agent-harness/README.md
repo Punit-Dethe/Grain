@@ -31,7 +31,7 @@ node --test tests/agent-harness/runner.test.mjs
 ```
 
 The builder stamps the executable and source. Rebuild after source changes.
-The runner refuses an ordinary `handy.exe` or a binary that differs from the
+The runner refuses an ordinary `grain.exe` or a binary that differs from the
 stamp. The production logic runner accepts `agent`, `execution`, `mcp`, and
 `all`. These results cover library behavior. The runtime suites exercise the
 real Tauri app.
@@ -91,7 +91,7 @@ try {
   $env:LOCALAPPDATA = $null
   $env:TEMP = $null
   $env:TAURI_CONFIG = Get-Content tauri.agent-test.conf.json -Raw
-  cargo build --bin handy
+  cargo build --bin grain
 } finally {
   $env:LOCALAPPDATA = $taskOldLocal
   $env:TEMP = $taskOldTemp
@@ -102,8 +102,8 @@ try {
 # Catalogue only: {"mode":"catalog"}
 # Agent: {"mode":"agent","execute":true,"prompt":"Use Notion to search for Grain. Do not create, edit or delete anything."}
 $env:GRAIN_AGENT_PROBE_FILE = 'C:\absolute\owned-run\request.json'
-$env:RUST_LOG = 'handy_app_lib::agent=info,handy_app_lib::capability=info,warn'
-& 'C:\gt\debug\handy.exe' > report.json 2> trace.log
+$env:RUST_LOG = 'grain_app_lib::agent=info,grain_app_lib::capability=info,warn'
+& 'C:\gt\debug\grain.exe' > report.json 2> trace.log
 Remove-Item Env:GRAIN_AGENT_PROBE_FILE
 ```
 

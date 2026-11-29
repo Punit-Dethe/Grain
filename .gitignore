@@ -97,6 +97,7 @@ Upstream/merge-report.md
 # Keep local drafts out of Git. Maintained references and CI release notes are versioned.
 /docs/*
 !/docs/ARCHITECTURE.md
+!/docs/BUILD.md
 !/docs/TRANSCRIBE-CPP-FORK.md
 !/docs/releases/
 !/docs/troubleshooting/

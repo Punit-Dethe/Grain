@@ -80,7 +80,7 @@ renderer compatibility; leaving it unset keeps crash protection on.
   ```
 
 For input and paste issues on GNOME Wayland, see the
-[Ubuntu troubleshooting guide](docs/troubleshooting/ubuntu-26-04-gnome-wayland/README.md).
+[Ubuntu troubleshooting guide](troubleshooting/ubuntu-26-04-gnome-wayland/README.md).
 
 ## Setup Instructions
 
@@ -280,11 +280,11 @@ environment variable are only picked up by freshly started processes. Then
 
 ### Windows `tauri build` fails at bundling with `program not found`
 
-If the build compiles all the way to `Built application at: ...\handy.exe` and
+If the build compiles all the way to `Built application at: ...\grain.exe` and
 then fails with:
 
 ```
-Signing C:\...\handy.exe with a custom signing command
+Signing C:\...\grain.exe with a custom signing command
 failed to bundle project `program not found`
 ```
 

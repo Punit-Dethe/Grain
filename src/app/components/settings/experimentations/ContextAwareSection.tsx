@@ -302,7 +302,7 @@ function sampleTargets(info?: ContextProfileInfo): CustomProfileTarget[] {
  *
  *  Chosen over asking someone to type an executable name, which is what this
  *  replaced: the name of the binary is rarely the name of the app (Grain's own
- *  is `handy.exe`), so typing it was a guess that failed silently — the profile
+ *  is `grain.exe`), so typing it was a guess that failed silently — the profile
  *  saved, looked right, and never fired.
  *
  *  Each row shows the executable underneath the name, because the Start menu is

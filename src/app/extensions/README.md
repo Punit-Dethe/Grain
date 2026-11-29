@@ -30,5 +30,5 @@ mark is Grain's own, and the Composio illustration uses [Simple Icons](https://s
 
 To connect a remote Streamable HTTP MCP server, open **Extensions → Add custom MCP**,
 enter the HTTPS endpoint, and select its authentication mode. Sign in when
-required, enable the connection, and confirm the tool catalog loads. The
-[contributor guide](../../../CONTRIBUTING.md#mcp-connections) covers verification.
+required, enable the connection, and confirm the tool catalog loads. For changes to MCP handling, run `cargo test --locked --lib grain_mcp::` from
+`src-tauri/`. On Windows, use the [Cargo test runner](../../../docs/BUILD.md#windows-backend-tests).
