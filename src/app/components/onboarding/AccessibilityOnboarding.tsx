@@ -10,7 +10,6 @@ import {
 import {
   ArrowRight,
   Check,
-  ChevronDown,
   ChevronLeft,
   Keyboard,
   Loader2,
@@ -21,6 +20,7 @@ import { toast } from "sonner";
 import { commands } from "@/bindings";
 import { useSettings } from "@/hooks/useSettings";
 import { OnboardingLayout } from "./OnboardingLayout";
+import { OnboardingSelect } from "./OnboardingSelect";
 
 interface AccessibilityOnboardingProps {
   onComplete: () => void | Promise<void>;
@@ -284,6 +284,15 @@ export default function AccessibilityOnboarding({
 
   const microphoneWaiting = permissions.microphone === "waiting";
   const accessibilityWaiting = permissions.accessibility === "waiting";
+  const deviceLabel = (name: string) =>
+    name === "Default" ? t("onboarding.setup.microphone.systemDefault") : name;
+  // The saved device leads the list when it is not plugged in, as before.
+  const microphoneOptions = [
+    ...(audioDevices.some((device) => device.name === selectedMicrophone)
+      ? []
+      : [selectedMicrophone]),
+    ...audioDevices.map((device) => device.name),
+  ].map((name) => ({ value: name, label: deviceLabel(name) }));
   const copy = blocked
     ? "onboarding.setup.microphone.blocked"
     : "onboarding.setup.microphone";
@@ -385,12 +394,12 @@ export default function AccessibilityOnboarding({
             </p>
             <div className="onboarding-device-field">
               <div className="onboarding-field-header">
-                <label
+                <span
                   className="onboarding-field-label"
-                  htmlFor="onboarding-microphone"
+                  id="onboarding-microphone-label"
                 >
                   {t("onboarding.setup.microphone.inputLabel")}
-                </label>
+                </span>
                 <button
                   type="button"
                   className="onboarding-skip"
@@ -405,45 +414,16 @@ export default function AccessibilityOnboarding({
                   {t("onboarding.setup.microphone.refresh")}
                 </button>
               </div>
-              <div className="onboarding-device-select">
-                <Mic aria-hidden="true" />
-                <select
-                  id="onboarding-microphone"
-                  className="onboarding-select"
-                  value={selectedMicrophone}
-                  disabled={isCompleting || isUpdating("selected_microphone")}
-                  onChange={(event) =>
-                    void updateSetting(
-                      "selected_microphone",
-                      event.target.value,
-                    )
-                  }
-                >
-                  {!audioDevices.some(
-                    (device) => device.name === selectedMicrophone,
-                  ) && (
-                    <option value={selectedMicrophone}>
-                      {selectedMicrophone === "Default"
-                        ? t("onboarding.setup.microphone.systemDefault")
-                        : selectedMicrophone}
-                    </option>
-                  )}
-                  {audioDevices.map((device) => (
-                    <option
-                      key={`${device.index}-${device.name}`}
-                      value={device.name}
-                    >
-                      {device.name === "Default"
-                        ? t("onboarding.setup.microphone.systemDefault")
-                        : device.name}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown
-                  className="onboarding-select-chevron"
-                  aria-hidden="true"
-                />
-              </div>
+              <OnboardingSelect
+                labelId="onboarding-microphone-label"
+                icon={<Mic aria-hidden="true" />}
+                value={selectedMicrophone}
+                options={microphoneOptions}
+                disabled={isCompleting || isUpdating("selected_microphone")}
+                onChange={(name) =>
+                  void updateSetting("selected_microphone", name)
+                }
+              />
             </div>
           </>
         )}

@@ -56,54 +56,57 @@ export function OnboardingLayout({
       data-theme={isDark ? "dark" : "light"}
     >
       <WindowChrome />
-      <header
-        className="onboarding-journey"
-        aria-label={t("onboarding.setup.progress")}
-      >
-        <div className="onboarding-brand" hidden={hideBrand}>
-          <img className="grain-mark" src={grainMark} alt="" />
-          <strong>{t("onboarding.setup.brand")}</strong>
-        </div>
-        {showProgress && (
-          <nav
-            aria-label={t("onboarding.setup.stepCount", {
-              current: step + 1,
-              total: STEPS.length,
-            })}
-          >
-            <ol className="onboarding-stepper">
-              {STEPS.map((item, index) => (
-                <li
-                  key={item}
-                  className={
-                    index === step
-                      ? "active"
-                      : index < step
-                        ? "done"
-                        : undefined
-                  }
-                  aria-current={index === step ? "step" : undefined}
-                >
-                  <span className="onboarding-step-number" aria-hidden="true">
-                    {index < step ? <Check /> : index + 1}
-                  </span>
-                  <span className="onboarding-step-label">
-                    {t(`onboarding.setup.steps.${item}`)}
-                  </span>
-                </li>
-              ))}
-            </ol>
-          </nav>
-        )}
-        <div
-          className="onboarding-progress"
-          style={progressStyle}
-          hidden={!showProgress}
-          aria-hidden="true"
+      {/* The welcome page has no brand row or progress yet: no header band. */}
+      {(showProgress || !hideBrand) && (
+        <header
+          className="onboarding-journey"
+          aria-label={t("onboarding.setup.progress")}
         >
-          <span className="onboarding-progress-fill" />
-        </div>
-      </header>
+          <div className="onboarding-brand">
+            <img className="grain-mark" src={grainMark} alt="" />
+            <strong>{t("onboarding.setup.brand")}</strong>
+          </div>
+          {showProgress && (
+            <nav
+              aria-label={t("onboarding.setup.stepCount", {
+                current: step + 1,
+                total: STEPS.length,
+              })}
+            >
+              <ol className="onboarding-stepper">
+                {STEPS.map((item, index) => (
+                  <li
+                    key={item}
+                    className={
+                      index === step
+                        ? "active"
+                        : index < step
+                          ? "done"
+                          : undefined
+                    }
+                    aria-current={index === step ? "step" : undefined}
+                  >
+                    <span className="onboarding-step-number" aria-hidden="true">
+                      {index < step ? <Check /> : index + 1}
+                    </span>
+                    <span className="onboarding-step-label">
+                      {t(`onboarding.setup.steps.${item}`)}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </nav>
+          )}
+          <div
+            className="onboarding-progress"
+            style={progressStyle}
+            hidden={!showProgress}
+            aria-hidden="true"
+          >
+            <span className="onboarding-progress-fill" />
+          </div>
+        </header>
+      )}
       <div className="onboarding-workbench">
         <main className="onboarding-stage" ref={stageRef} tabIndex={0}>
           {children}

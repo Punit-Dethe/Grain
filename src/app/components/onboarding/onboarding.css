@@ -504,55 +504,132 @@ html:not([data-onboarding-vt]) .onboarding-stage > .onboarding-step {
 .onboarding-field-header .onboarding-field-label {
   margin: 0;
 }
-.onboarding-device-select {
-  position: relative;
+.onboarding-select-trigger {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) 16px;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 56px;
+  padding: 8px 16px 8px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  color: var(--text-1);
+  background: var(--bg-2);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+  box-shadow: 0 1px 0 var(--hairline-soft);
+  transition:
+    border-color 160ms ease,
+    background 160ms ease,
+    box-shadow 200ms ease;
 }
-.onboarding-device-select > svg {
-  position: absolute;
-  top: 50%;
-  width: 18px;
-  height: 18px;
+.onboarding-select-trigger:hover:not(:disabled),
+.onboarding-select-trigger[data-open] {
+  border-color: color-mix(in srgb, var(--text-1) 18%, transparent);
+  background: var(--bg-3);
+}
+.onboarding-select-trigger[data-open] {
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
+.onboarding-select-trigger:disabled {
   color: var(--text-3);
-  pointer-events: none;
-  transform: translateY(-50%);
+  cursor: not-allowed;
 }
-.onboarding-device-select > svg:first-child {
-  inset-inline-start: 16px;
+.onboarding-select-icon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: var(--bg-3);
+  color: var(--text-2);
 }
-.onboarding-device-select > .onboarding-select-chevron {
-  inset-inline-end: 14px;
+.onboarding-select-trigger:hover:not(:disabled) .onboarding-select-icon,
+.onboarding-select-trigger[data-open] .onboarding-select-icon {
+  background: var(--bg-4);
+}
+.onboarding-select-icon svg {
   width: 16px;
   height: 16px;
 }
-.onboarding-select {
-  width: 100%;
+.onboarding-select-value {
   min-width: 0;
-  min-height: 50px;
-  padding: 8px 40px 8px 46px;
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-sm, 9px);
-  color: var(--text-1);
-  background: var(--bg-3);
-  font: inherit;
-  font-size: 13.5px;
+  overflow: hidden;
   text-overflow: ellipsis;
-  appearance: none;
+  white-space: nowrap;
+}
+.onboarding-select-chevron {
+  width: 16px;
+  height: 16px;
+  color: var(--text-3);
+  transition: transform 240ms var(--onboarding-ease);
+}
+.onboarding-select-trigger[data-open] .onboarding-select-chevron {
+  transform: rotate(180deg);
+}
+.onboarding-select-menu {
+  position: fixed;
+  z-index: 1000;
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  background: var(--bg-2);
+  box-shadow:
+    0 18px 48px -12px rgba(0, 0, 0, 0.45),
+    0 4px 12px -4px rgba(0, 0, 0, 0.25);
+  transform-origin: top center;
+  animation: onboarding-menu-in 200ms var(--onboarding-ease) backwards;
+}
+.onboarding-shell[data-theme="light"] .onboarding-select-menu {
+  background: var(--bg-0);
+  box-shadow:
+    0 18px 48px -12px rgba(26, 26, 26, 0.18),
+    0 4px 12px -4px rgba(26, 26, 26, 0.1);
+}
+.onboarding-select-menu[data-placement="top"] {
+  transform-origin: bottom center;
+}
+.onboarding-select-option {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 16px;
+  align-items: center;
+  gap: 12px;
+  min-height: 38px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  color: var(--text-2);
+  font-size: 13px;
   cursor: pointer;
   transition:
-    border-color 160ms ease,
-    background 160ms ease;
+    background 120ms ease,
+    color 120ms ease;
 }
-.onboarding-select:hover:not(:disabled) {
-  border-color: var(--text-4);
+.onboarding-select-option > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.onboarding-select:disabled {
-  color: var(--text-3);
-  opacity: 0.65;
-  cursor: not-allowed;
-}
-.onboarding-select option {
+.onboarding-select-option[data-active] {
   color: var(--text-1);
-  background: var(--bg-2);
+  background: var(--bg-3);
+}
+.onboarding-select-option[aria-selected="true"] {
+  color: var(--text-1);
+  font-weight: 550;
+}
+.onboarding-select-option svg {
+  width: 15px;
+  height: 15px;
+  stroke-width: 2.4;
 }
 .onboarding-support-note {
   margin: 16px 0 0;
@@ -625,6 +702,12 @@ html:not([data-onboarding-vt]) .onboarding-stage > .onboarding-step {
     opacity: 0;
     transform: scale(0.82);
     filter: blur(6px);
+  }
+}
+@keyframes onboarding-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
   }
 }
 @keyframes onboarding-spin {
