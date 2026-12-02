@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type CSSProperties, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, ShieldCheck } from "lucide-react";
 import { useTheme } from "@/contexts/ThemeContext";
@@ -8,14 +8,21 @@ import "./onboarding.css";
 
 const STEPS = ["microphone", "models", "shortcuts"] as const;
 
+/**
+ * The frame every setup step shares: brand, progress and a fixed footer.
+ * `step` is the 0-based position in the three setup steps; `null` hides the
+ * progress (the welcome page, or a lone permission fix for a returning user).
+ */
 export function OnboardingLayout({
   step,
   children,
   footer,
+  hideBrand = false,
 }: {
-  step: number;
+  step: number | null;
   children: ReactNode;
   footer?: ReactNode;
+  hideBrand?: boolean;
 }) {
   const { t } = useTranslation();
   const { isDark } = useTheme();
@@ -38,6 +45,11 @@ export function OnboardingLayout({
     return () => observer.disconnect();
   }, [step]);
 
+  const showProgress = step !== null;
+  const progressStyle = {
+    "--onboarding-progress": showProgress ? (step + 1) / STEPS.length : 0,
+  } as CSSProperties;
+
   return (
     <div
       className="onboarding-shell grain-root"
@@ -48,33 +60,49 @@ export function OnboardingLayout({
         className="onboarding-journey"
         aria-label={t("onboarding.setup.progress")}
       >
-        <div className="onboarding-brand">
+        <div className="onboarding-brand" hidden={hideBrand}>
           <img className="grain-mark" src={grainMark} alt="" />
           <strong>{t("onboarding.setup.brand")}</strong>
         </div>
-        <nav
-          aria-label={t("onboarding.setup.stepCount", {
-            current: step + 1,
-            total: STEPS.length,
-          })}
+        {showProgress && (
+          <nav
+            aria-label={t("onboarding.setup.stepCount", {
+              current: step + 1,
+              total: STEPS.length,
+            })}
+          >
+            <ol className="onboarding-stepper">
+              {STEPS.map((item, index) => (
+                <li
+                  key={item}
+                  className={
+                    index === step
+                      ? "active"
+                      : index < step
+                        ? "done"
+                        : undefined
+                  }
+                  aria-current={index === step ? "step" : undefined}
+                >
+                  <span className="onboarding-step-number" aria-hidden="true">
+                    {index < step ? <Check /> : index + 1}
+                  </span>
+                  <span className="onboarding-step-label">
+                    {t(`onboarding.setup.steps.${item}`)}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          </nav>
+        )}
+        <div
+          className="onboarding-progress"
+          style={progressStyle}
+          hidden={!showProgress}
+          aria-hidden="true"
         >
-          <ol className="onboarding-stepper">
-            {STEPS.map((item, index) => (
-              <li
-                key={item}
-                className={
-                  index === step ? "active" : index < step ? "done" : undefined
-                }
-                aria-current={index === step ? "step" : undefined}
-              >
-                <span className="onboarding-step-number" aria-hidden="true">
-                  {index < step ? <Check /> : index + 1}
-                </span>
-                <span>{t(`onboarding.setup.steps.${item}`)}</span>
-              </li>
-            ))}
-          </ol>
-        </nav>
+          <span className="onboarding-progress-fill" />
+        </div>
       </header>
       <div className="onboarding-workbench">
         <main className="onboarding-stage" ref={stageRef} tabIndex={0}>

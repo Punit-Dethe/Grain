@@ -123,22 +123,54 @@
       "label": "SETUP",
       "progress": "Setup progress",
       "continue": "Continue",
+      "back": "Back",
       "steps": {
         "microphone": "Microphone",
-        "models": "Models",
-        "shortcuts": "Shortcuts"
+        "models": "Model",
+        "shortcuts": "Shortcut"
+      },
+      "welcome": {
+        "title": "Welcome to Grain",
+        "description": "Speak in any app and Grain turns your voice into text. Three quick steps and you're ready.",
+        "start": "Get started",
+        "footerHint": "Everything here can be changed later in Settings.",
+        "steps": {
+          "microphone": {
+            "title": "Microphone",
+            "description": "Allow access and pick the input to use."
+          },
+          "models": {
+            "title": "Speech model",
+            "description": "Choose a model that runs on this device."
+          },
+          "shortcuts": {
+            "title": "Shortcut",
+            "description": "Set the keys that start dictation."
+          }
+        }
       },
       "microphone": {
-        "title": "Choose your microphone",
-        "description": "Select the input Grain will use for dictation.",
+        "title": "Let Grain hear you",
+        "description": "Allow microphone access, then choose the input Grain should listen to.",
         "inputLabel": "Input device",
         "checking": "Checking microphone access…",
+        "accessTitle": "Microphone access",
+        "accessDescription": "Grain needs your microphone to turn speech into text.",
         "allow": "Allow microphone",
-        "waitingPermission": "Waiting for permission…",
+        "openSettings": "Open Windows settings",
+        "waitingPermission": "Waiting…",
+        "waitingPrompt": "Choose Allow in the system prompt. Grain will notice right away.",
+        "waitingWindows": "Turn on microphone access for desktop apps, then come back. Grain will notice right away.",
+        "waitingAccessibility": "Turn on Grain in Accessibility settings, then come back. Grain will notice right away.",
+        "granted": "Microphone access is on",
         "enableShortcuts": "Enable shortcuts",
         "shortcutsTitle": "Enable global shortcuts",
         "shortcutsDescription": "Accessibility access lets Grain start capture and paste text in other apps.",
         "footerHint": "You can change your microphone in Settings.",
+        "blocked": {
+          "title": "Grain can't hear you",
+          "description": "Microphone access was turned off. Allow it again to keep dictating."
+        },
         "errors": {
           "continue": "Microphone setup could not finish. Please try again."
         },
@@ -146,14 +178,16 @@
         "systemDefault": "System default"
       },
       "models": {
-        "back": "Back"
+        "title": "Choose a speech model",
+        "description": "Models run entirely on this device. Pick one to download; you can switch anytime in Settings.",
+        "needsModel": "Download a model to continue"
       },
       "shortcuts": {
-        "title": "Set your shortcuts",
-        "description": "Choose the keys you will use to start dictation.",
-        "settingsNote": "Change these later in Settings → Capture.",
-        "back": "Back",
-        "finish": "Open Grain"
+        "title": "Set your dictation shortcut",
+        "description": "Press these keys in any app to start dictating. Click the shortcut to change it.",
+        "settingsNote": "Change this later in Settings → Capture.",
+        "finish": "Open Grain",
+        "finished": "You're all set"
       },
       "loading": "Preparing your workspace…",
       "localNote": "Speech models stay on this device.",

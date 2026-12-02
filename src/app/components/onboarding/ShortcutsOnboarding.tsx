@@ -1,9 +1,10 @@
 import { useCallback, useState } from "react";
 import { useSettings } from "@/hooks/useSettings";
 import { useTranslation } from "react-i18next";
-import { Check, ChevronLeft } from "lucide-react";
+import { Check, ChevronLeft, Loader2 } from "lucide-react";
 import { ShortcutInput } from "@/components/settings/ShortcutInput";
 import { OnboardingLayout } from "./OnboardingLayout";
+import { prefersReducedMotion } from "./motion";
 import { commands } from "@/bindings";
 import { toast } from "sonner";
 
@@ -21,6 +22,7 @@ export default function ShortcutsOnboarding({
   const { isUpdating, isLoading } = useSettings();
   const [recordingId, setRecordingId] = useState<string | null>(null);
   const [finishing, setFinishing] = useState(false);
+  const [finished, setFinished] = useState(false);
   const handleRecordingChange = useCallback(
     (id: string, recording: boolean) => {
       setRecordingId((current) =>
@@ -31,6 +33,7 @@ export default function ShortcutsOnboarding({
   );
   const busy =
     finishing ||
+    finished ||
     isLoading ||
     recordingId !== null ||
     shortcutIds.some((id) => isUpdating(`binding_${id}`));
@@ -40,6 +43,12 @@ export default function ShortcutsOnboarding({
     try {
       const result = await commands.completeOnboarding();
       if (result.status === "error") throw new Error(result.error);
+      // Setup is saved. Let the confirmation land for a beat before the app
+      // takes over; reduced motion skips the pause.
+      setFinished(true);
+      await new Promise((resolve) =>
+        setTimeout(resolve, prefersReducedMotion() ? 0 : 650),
+      );
       onComplete();
     } catch (error) {
       console.error("Failed to finish setup:", error);
@@ -65,21 +74,32 @@ export default function ShortcutsOnboarding({
             disabled={busy}
           >
             <ChevronLeft aria-hidden="true" />
-            {t("onboarding.setup.shortcuts.back")}
+            {t("onboarding.setup.back")}
           </button>
           <button
             type="button"
-            className="onboarding-primary"
+            className={
+              finished ? "onboarding-primary is-finished" : "onboarding-primary"
+            }
             onClick={() => void finish()}
             disabled={busy}
+            aria-live="polite"
           >
-            {t("onboarding.setup.shortcuts.finish")}
-            <Check aria-hidden="true" />
+            {t(
+              finished
+                ? "onboarding.setup.shortcuts.finished"
+                : "onboarding.setup.shortcuts.finish",
+            )}
+            {finishing && !finished ? (
+              <Loader2 className="spin" aria-hidden="true" />
+            ) : (
+              <Check aria-hidden="true" />
+            )}
           </button>
         </>
       }
     >
-      <section className="onboarding-shortcuts-step">
+      <section className="onboarding-step onboarding-shortcuts-step">
         <div className="onboarding-heading">
           <h1>{t("onboarding.setup.shortcuts.title")}</h1>
           <p>{t("onboarding.setup.shortcuts.description")}</p>

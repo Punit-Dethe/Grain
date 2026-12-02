@@ -16,6 +16,8 @@ import { AudioPlayerGroup } from "@/components/ui/AudioPlayer";
 import Onboarding, {
   AccessibilityOnboarding,
   ShortcutsOnboarding,
+  WelcomeOnboarding,
+  changeOnboardingStep,
 } from "@/components/onboarding";
 import { commands, events, type OnboardingStep } from "@/bindings";
 import { ThemeProvider, useTheme } from "@/contexts/ThemeContext";
@@ -572,6 +574,10 @@ function NextShell() {
     null,
   );
   const [isReturningUser, setIsReturningUser] = useState(false);
+  // Presentation only: a first run opens on a welcome page before the
+  // permission step. A returning user who lost a permission skips it.
+  const [showWelcome, setShowWelcome] = useState(false);
+  const [blockedOnPermissions, setBlockedOnPermissions] = useState(false);
   const { settings, updateSetting, refreshAudioDevices, refreshOutputDevices } =
     useSettings();
   const hasInitializedRuntime = useRef(false);
@@ -591,6 +597,11 @@ function NextShell() {
         if (!active) return;
         if (result.status === "error") throw new Error(result.error);
         setIsReturningUser(result.data.is_returning_user);
+        setBlockedOnPermissions(result.data.blocked_on_permissions);
+        setShowWelcome(
+          result.data.step === "accessibility" &&
+            !result.data.blocked_on_permissions,
+        );
         setOnboardingStep(result.data.step);
       })
       .catch((error) => {
@@ -650,9 +661,8 @@ function NextShell() {
   }, []);
 
   const handleAccessibilityComplete = async () => {
-    setOnboardingStep(
-      await commands.onboardingStepAfterPermissions(isReturningUser),
-    );
+    const next = await commands.onboardingStepAfterPermissions(isReturningUser);
+    changeOnboardingStep(() => setOnboardingStep(next));
   };
 
   if (onboardingStep === null)
@@ -664,10 +674,28 @@ function NextShell() {
         </div>
       </div>
     );
+  if (onboardingStep === "accessibility" && showWelcome) {
+    return (
+      <>
+        <WelcomeOnboarding
+          onStart={() => changeOnboardingStep(() => setShowWelcome(false))}
+        />
+        <Toaster theme={isDark ? "dark" : "light"} />
+      </>
+    );
+  }
   if (onboardingStep === "accessibility") {
     return (
       <>
-        <AccessibilityOnboarding onComplete={handleAccessibilityComplete} />
+        <AccessibilityOnboarding
+          onComplete={handleAccessibilityComplete}
+          blocked={blockedOnPermissions}
+          onBack={
+            blockedOnPermissions
+              ? undefined
+              : () => changeOnboardingStep(() => setShowWelcome(true), "back")
+          }
+        />
         <Toaster theme={isDark ? "dark" : "light"} />
       </>
     );
@@ -676,8 +704,15 @@ function NextShell() {
     return (
       <>
         <Onboarding
-          onBack={() => setOnboardingStep("accessibility")}
-          onModelSelected={() => setOnboardingStep("shortcuts")}
+          onBack={() =>
+            changeOnboardingStep(
+              () => setOnboardingStep("accessibility"),
+              "back",
+            )
+          }
+          onModelSelected={() =>
+            changeOnboardingStep(() => setOnboardingStep("shortcuts"))
+          }
         />
         <Toaster theme={isDark ? "dark" : "light"} />
       </>
@@ -688,8 +723,12 @@ function NextShell() {
       <>
         <ShortcutsOnboarding
           shortcutIds={["transcribe"]}
-          onBack={() => setOnboardingStep("model")}
-          onComplete={() => setOnboardingStep("done")}
+          onBack={() =>
+            changeOnboardingStep(() => setOnboardingStep("model"), "back")
+          }
+          onComplete={() =>
+            changeOnboardingStep(() => setOnboardingStep("done"), "finish")
+          }
         />
         <Toaster theme={isDark ? "dark" : "light"} />
       </>

@@ -23,8 +23,11 @@ export default function Onboarding({
         <>
           <button type="button" className="onboarding-back" onClick={onBack}>
             <ChevronLeft aria-hidden="true" />
-            {t("onboarding.setup.models.back")}
+            {t("onboarding.setup.back")}
           </button>
+          <span className="onboarding-footer-status" aria-live="polite">
+            {ready ? null : t("onboarding.setup.models.needsModel")}
+          </span>
           <button
             type="button"
             className="onboarding-primary"
@@ -37,7 +40,15 @@ export default function Onboarding({
         </>
       }
     >
-      <ModelPicker />
+      <section className="onboarding-step onboarding-models-step">
+        <div className="onboarding-heading">
+          <h1>{t("onboarding.setup.models.title")}</h1>
+          <p>{t("onboarding.setup.models.description")}</p>
+        </div>
+        <div className="onboarding-model-picker">
+          <ModelPicker />
+        </div>
+      </section>
     </OnboardingLayout>
   );
 }
