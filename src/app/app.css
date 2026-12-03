@@ -6962,6 +6962,76 @@ html[data-theme="light"] .meet-info-card {
   vertical-align: 1px;
 }
 
+/* The folded AI-app list: one row that says what is connected and opens the
+   full list in place. */
+.meet-mcp-summary {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border: 0;
+  font: inherit;
+  text-align: start;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+
+.meet-mcp-summary .meet-mcp-app-name,
+.meet-mcp-summary .meet-mcp-app-state {
+  display: block;
+}
+
+.meet-mcp-summary:focus-visible {
+  outline: 2px solid var(--text-2);
+  outline-offset: -2px;
+  border-radius: 8px;
+}
+
+.meet-mcp-summary-marks {
+  display: flex;
+  flex: 0 0 auto;
+}
+
+.meet-mcp-summary-marks .app-mark + .app-mark {
+  margin-inline-start: -4px;
+}
+
+.meet-mcp-summary-attention {
+  color: var(--text-2);
+}
+
+.meet-mcp-summary-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  font-size: 13px;
+  color: var(--text-3);
+  transition: color 0.15s ease;
+}
+
+.meet-mcp-summary:hover .meet-mcp-summary-toggle {
+  color: var(--text-1);
+}
+
+.meet-mcp-chevron {
+  width: 14px;
+  height: 14px;
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.meet-mcp-chevron.is-open {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .meet-mcp-chevron {
+    transition: none;
+  }
+}
+
 /* Apps that are not on this computer, folded into one quiet line. */
 .meet-mcp-missing {
   display: flex;

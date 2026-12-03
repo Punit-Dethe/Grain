@@ -23,6 +23,7 @@ export function RecallMcpSettings() {
   const [busy, setBusy] = useState<Busy>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [open, setOpen] = useState(false);
 
   const refresh = useCallback(async () => {
     const result = await commands.recallMcpStatus();
@@ -86,6 +87,13 @@ export function RecallMcpSettings() {
     .filter((client) => client.state !== "not_installed")
     .sort((a, b) => stateOrder(a.state) - stateOrder(b.state));
   const absent = clients.filter((client) => client.state === "not_installed");
+  const connected = present.filter(
+    (client) => client.state === "connected" || client.state === "needs_update",
+  );
+  const needUpdate = present.filter(
+    (client) => client.state === "needs_update",
+  ).length;
+  const showApps = enabled && open;
 
   return (
     <div className="meet-settings-group">
@@ -105,7 +113,54 @@ export function RecallMcpSettings() {
             void run("switch", () => commands.recallMcpSetEnabled(value))
           }
         />
-        {enabled &&
+        {/* The app list folds behind one summary row: you set it up once and
+            rarely come back, so it should not fill the page every visit. */}
+        {enabled && (
+          <button
+            type="button"
+            className="setting-row meet-mcp-summary"
+            aria-expanded={open}
+            onClick={() => setOpen((value) => !value)}
+          >
+            <span className="meet-mcp-summary-marks" aria-hidden="true">
+              {(connected.length > 0 ? connected : present).map((client) => (
+                <AppMark key={client.client} client={client.client} />
+              ))}
+            </span>
+            <span className="meet-mcp-app-text">
+              <span className="meet-mcp-app-name">
+                {t("ui2.meet.settings.mcp.apps")}
+              </span>
+              <span className="meet-mcp-app-state">
+                {connected.length > 0
+                  ? t("ui2.meet.settings.mcp.connectedList", {
+                      apps: connected.map((client) => client.name).join(", "),
+                    })
+                  : t("ui2.meet.settings.mcp.noneConnected")}
+                {needUpdate > 0 && (
+                  <span className="meet-mcp-summary-attention">
+                    {" · "}
+                    {t("ui2.meet.settings.mcp.needUpdate", {
+                      count: needUpdate,
+                    })}
+                  </span>
+                )}
+              </span>
+            </span>
+            <span className="meet-mcp-summary-toggle">
+              {open
+                ? t("ui2.meet.settings.mcp.hide")
+                : t("ui2.meet.settings.mcp.manage")}
+              <svg
+                className={`icon sm meet-mcp-chevron${open ? " is-open" : ""}`}
+                aria-hidden="true"
+              >
+                <use href="#i-chev-right" />
+              </svg>
+            </span>
+          </button>
+        )}
+        {showApps &&
           present.map((client) => (
             <ClientRow
               key={client.client}
@@ -124,7 +179,7 @@ export function RecallMcpSettings() {
               }
             />
           ))}
-        {enabled && absent.length > 0 && (
+        {showApps && absent.length > 0 && (
           <div className="meet-mcp-missing">
             <span className="meet-mcp-missing-marks" aria-hidden="true">
               {absent.map((client) => (
@@ -138,7 +193,7 @@ export function RecallMcpSettings() {
             </span>
           </div>
         )}
-        {enabled && (
+        {showApps && (
           <SettingContainer
             title={t("ui2.meet.settings.mcp.other")}
             description={t("ui2.meet.settings.mcp.otherDescription")}
@@ -159,7 +214,7 @@ export function RecallMcpSettings() {
         )}
       </SettingsGroup>
 
-      {enabled && !missingServer && (
+      {showApps && !missingServer && (
         <p className="meet-settings-note">
           {t("ui2.meet.settings.mcp.restartNote")}
         </p>
