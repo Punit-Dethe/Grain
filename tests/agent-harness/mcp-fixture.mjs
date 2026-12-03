@@ -464,9 +464,7 @@ export async function startMcpFixture(
               const size =
                 kind === "http_error"
                   ? 17 * 1024
-                  : sse
-                    ? 513 * 1024
-                    : 2 * 1024 * 1024 + 1;
+                  : 2 * 1024 * 1024 + 1;
               // Valid JSON/SSE envelopes isolate byte-limit failures from parse
               // failures. Many small comments isolate the raw stream budget.
               const oversized = {
@@ -476,7 +474,7 @@ export async function startMcpFixture(
               };
               const payload =
                 kind === "sse_comments"
-                  ? (":" + "x".repeat(1020) + "\n\n").repeat(515) +
+                  ? (":" + "x".repeat(1020) + "\n\n").repeat(2055) +
                     `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: body.id, result })}\n\n`
                   : kind === "sse_data"
                     ? `event: message\ndata: ${JSON.stringify(oversized)}\n\n`

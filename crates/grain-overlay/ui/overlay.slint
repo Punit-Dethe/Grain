@@ -1,0 +1,853 @@
+// Grain native overlay UI (Slint).
+// Covers: compact dictation pill, live-preview expanding card, working/loading
+// states, copy-to-clipboard offer, add-to-dictionary offer, status notices,
+// and the top-fused Agent listening / working / speaking notch.
+// Full Agent chat/Canvas and Recall panels remain in WebView.
+
+component CancelButton inherits Rectangle {
+    in property <bool> enabled: true;
+    callback clicked();
+
+    width: 22px;
+    height: 22px;
+    border-radius: 11px;
+    background: (ta.has-hover && enabled) ? #e4e4df33 : #e4e4df14;
+    animate background { duration: 150ms; easing: ease; }
+
+    Path {
+        x: 6.5px;
+        y: 6.5px;
+        width: 9px;
+        height: 9px;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        stroke: (ta.has-hover && enabled) ? #fbfbfb : #a3a09a;
+        stroke-width: 1.5px;
+        stroke-line-cap: round;
+        commands: "M 4 4 L 12 12 M 12 4 L 4 12";
+        animate stroke { duration: 150ms; easing: ease; }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+component OfferButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> disabled: false;
+    in property <bool> busy: false;
+    callback clicked();
+
+    // Matches overlay.css .grain-confirmation-actions button:
+    // min-height: 36px; padding: 6px 14px; border-radius: 8px; 12px/500.
+    height: 36px;
+    width: txt.preferred-width + 28px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: primary
+        ? (ta.has-hover && !disabled ? #cfcfcd : #f4f4f2)
+        : (ta.has-hover && !disabled ? #383838 : #424242);
+    background: primary
+        ? (ta.has-hover && !disabled ? #cfcfcd : #f4f4f2)
+        : (ta.has-hover && !disabled ? #131313 : #171717);
+    opacity: busy ? 0.55 : 1.0;
+
+    animate background { duration: 120ms; easing: ease; }
+    animate border-color { duration: 120ms; easing: ease; }
+    animate opacity { duration: 120ms; easing: ease; }
+
+    txt := Text {
+        text: root.label;
+        color: root.primary
+            ? #0b0b0b
+            : (ta.has-hover && !root.disabled ? #cfcfcd : #f4f4f2);
+        font-size: 12px;
+        font-weight: 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    ta := TouchArea {
+        enabled: !root.disabled;
+        mouse-cursor: root.disabled ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Spinner inherits Rectangle {
+    in property <float> phase: 0.0; // 0..1 continuous rotation
+    in property <length> size: 16px;
+
+    width: size;
+    height: size;
+    background: transparent;
+
+    // Static subtle track ring
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: parent.width / 2;
+        border-width: 2px;
+        border-color: #e4e4df18;
+        background: transparent;
+    }
+
+    // Smooth orbiting bright arc approximated cleanly with 3 trailing dots
+    // (works identically in pure-Rust software renderer and FemtoVG with zero Path tessellation cost).
+    for idx in [0, 1, 2, 3]: Rectangle {
+        property <angle> a: (root.phase * 360deg) - (idx * 24deg);
+        property <length> r: (parent.width - 3px) / 2;
+        width: idx == 0 ? 3.2px : (idx == 1 ? 2.8px : (idx == 2 ? 2.4px : 2.0px));
+        height: self.width;
+        border-radius: self.width / 2;
+        x: parent.width / 2 + r * cos(a) - self.width / 2;
+        y: parent.height / 2 + r * sin(a) - self.height / 2;
+        background: #e4e4df;
+        opacity: idx == 0 ? 1.0 : (idx == 1 ? 0.72 : (idx == 2 ? 0.42 : 0.18));
+    }
+}
+
+component Waveform inherits Rectangle {
+    in property <image> wave-image;
+
+    width: 51px;
+    height: 26px;
+    background: transparent;
+
+    Image {
+        width: 51px;
+        height: 26px;
+        source: root.wave-image;
+        image-fit: fill;
+    }
+}
+
+export struct LiveWord {
+    text: string,
+    x: length,
+    y: length,
+    opacity: float,
+}
+
+export component OverlayWindow inherits Window {
+    // Window chrome: frameless, always on top, fully transparent canvas.
+    // IMPORTANT: Use preferred-width/preferred-height (never fixed width/height)
+    // so WindowEvent::Resized dynamically updates root.width & root.height for
+    // compact (266x50), live preview (400x120), and confirmation cards (400x176).
+    title: "Grain Overlay";
+    preferred-width: 266px;
+    preferred-height: 50px;
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+
+    // --- Presentation mode ---------------------------------------------------
+    // "hidden" | "compact" | "streaming" | "notice" | "clipboard" | "dictionary"
+    in property <string> mode: "hidden";
+    in property <bool> shown: false;
+    in property <bool> anchor-top: false;
+    in property <bool> rtl: false;
+
+    // --- Dictation state -----------------------------------------------------
+    in property <bool> ready: false;
+    in property <bool> working: false;
+    in property <bool> prompt-recording: false;
+    in property <bool> show-app-icon: true;
+    in property <bool> has-app-icon: false;
+    in property <image> app-icon;
+    in property <bool> show-close: true;
+    in property <string> work-label: "Transcribing...";
+    in property <string> timer-text: "0:00";
+
+    // --- Live preview text (per-word smooth fade-in, no cursor) --------------
+    in property <bool> live-open: false;
+    in property <[LiveWord]> live-words: [];
+    in property <length> live-content-h: 0px;
+
+    // Hidden probe node so Rust can measure exact Slint word widths once per word.
+    in property <string> probe-text: "";
+    out property <length> probe-width: probe-node.preferred-width;
+    out property <length> probe-line-height: probe-node.preferred-height;
+    out property <length> live-max-line-width: max(40px, min(392px, max(120px, root.width - 2px)) - 28px);
+
+    // --- Animation drivers (ticked from Rust only while visible/active) ------
+    in property <image> wave-image;
+    in property <float> spinner-phase: 0.0;
+    in property <float> pulse-phase: 0.0;
+
+    // --- Notices & confirmation offers ---------------------------------------
+    in property <string> notice-text: "";
+    in property <string> offer-title: "";
+    in property <string> offer-accept: "";
+    in property <string> offer-decline: "";
+    in property <string> dict-original: "";
+    in property <string> dict-corrected: "";
+    in property <bool> offer-busy: false;
+    in property <bool> offer-has-countdown: true;
+    in property <float> countdown-progress: 1.0;
+
+    // --- Agent listening / working / speaking notch (top-center fused) -------
+    // "starting" | "listening" | "working" | "speaking" | "closing"
+    in property <string> agent-phase: "starting";
+    in property <bool> agent-expanded: false;
+    in property <bool> agent-autohide: false;
+    in property <string> agent-label: "Listening…";
+    in property <image> agent-sliver-image;
+    in property <bool> agent-hovering: false;
+
+    // --- User actions back to Rust host --------------------------------------
+    callback cancel-clicked();
+    callback offer-accept-clicked();
+    callback offer-decline-clicked();
+    callback agent-cancel-clicked();
+    callback agent-open-clicked();
+    callback agent-hover-changed(bool);
+
+    // --- Derived layout geometry ---------------------------------------------
+    property <bool> is-dictation: mode == "compact" || mode == "streaming";
+    property <bool> is-streaming: mode == "streaming";
+    property <bool> is-live-open: is-streaming && live-open;
+    property <bool> effective-show-close: show-close || is-live-open;
+    property <bool> show-closed-left: working || show-app-icon;
+    property <bool> show-left-slot: show-closed-left || is-live-open;
+
+    // Exact match to overlay.css rest/working/open pill widths.
+    property <length> rest-width:
+        (show-closed-left ? 18px : 0px)
+        + 51px
+        + (show-close ? 22px : 0px)
+        + ((show-closed-left && show-close) ? 24px : ((show-closed-left || show-close) ? 12px : 0px))
+        + 20px;
+
+    property <length> work-width:
+        min(
+            max(rest-width, 18px + work-measure.preferred-width + (effective-show-close ? 22px : 0px) + (effective-show-close ? 24px : 12px) + 28px),
+            max(71px, root.width - 2px)
+        );
+
+    property <length> target-card-width:
+        is-live-open
+            ? min(392px, max(120px, root.width - 2px))
+            : (working ? work-width : min(rest-width, max(71px, root.width - 2px)));
+
+    property <length> target-card-radius:
+        is-live-open ? 16px : (working ? 18px : 20px);
+
+    property <length> live-pad-top: root.anchor-top ? 2px : 12px;
+    property <length> live-pad-bottom: root.anchor-top ? 10px : 2px;
+    property <length> live-text-max-h: max(0px, min(76px, root.height - 42px));
+    property <length> live-inner-max-h: max(0px, live-text-max-h - live-pad-top - live-pad-bottom);
+    property <bool> live-overflowing: is-live-open && (root.live-content-h > live-inner-max-h + 1px);
+    property <length> target-text-h:
+        is-live-open
+            ? min(live-text-max-h, max(34px, root.live-content-h + live-pad-top + live-pad-bottom))
+            : 0px;
+
+    // Hidden measurement nodes (keep width/height animation targets decoupled from live box).
+    work-measure := Text {
+        visible: false;
+        text: root.work-label;
+        font-size: 12px;
+    }
+
+    probe-node := Text {
+        visible: false;
+        text: root.probe-text;
+        font-size: 15px;
+        font-italic: true;
+    }
+
+    // =========================================================================
+    // 1. DICTATION CARD (Compact Pill + Expanding Live Preview Panel)
+    // =========================================================================
+    if is-dictation: Rectangle {
+        // Animate ONLY the 4px show/hide entrance offset on streaming cards so
+        // `y = root.height - self.height` tracks height growth with zero frame lag.
+        // Compact pills fade cleanly in place (matching overlay.css .ov-fade).
+        property <length> enter-y: (root.shown || !root.is-streaming) ? 0px : (root.anchor-top ? -4px : 4px);
+        property <float> open-t: root.is-live-open ? 1.0 : 0.0;
+        property <length> card-h: 40px + text-region.height;
+
+        animate enter-y { duration: 240ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+        animate open-t { duration: 460ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+        width: target-card-width;
+        height: card-h;
+        x: (root.width - self.width) / 2;
+        y: (root.anchor-top ? 0px : (root.height - self.height)) + enter-y;
+        border-radius: target-card-radius;
+        border-width: 1px;
+        border-color: #474747;
+        background: #1f1f1f;
+        clip: true;
+        opacity: root.shown ? 1.0 : 0.0;
+
+        animate width { duration: 460ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate border-radius { duration: 460ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate opacity { duration: 200ms; easing: ease-out; }
+
+        // Prompt-recording warm amber/orange/yellow gradient wash rising from the base.
+        Rectangle {
+            property <float> wash-y-frac: root.prompt-recording ? 0.0 : 0.65;
+            animate wash-y-frac { duration: 420ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+
+            width: parent.width;
+            height: parent.height;
+            x: 0px;
+            y: parent.height * wash-y-frac;
+            opacity: root.prompt-recording ? 1.0 : 0.0;
+            background: @linear-gradient(
+                180deg,
+                #1f1f1f00 0%,
+                #fb923c36 55%,
+                #fbbf2445 80%,
+                #fde04748 100%
+            );
+            animate opacity { duration: 300ms; easing: ease-out; }
+        }
+
+        // Live streaming text region: anchored above control row on bottom placement,
+        // or below control row on top placement (mirrors overlay.css column-reverse).
+        text-region := Rectangle {
+            property <length> scroll-target: root.is-live-open
+                ? max(0px, root.live-content-h - root.live-inner-max-h)
+                : 0px;
+            property <length> scroll-y: scroll-target;
+            animate scroll-y { duration: 280ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+            x: 0px;
+            y: root.anchor-top ? 40px : 0px;
+            width: parent.width;
+            height: root.target-text-h;
+            clip: true;
+            opacity: root.is-live-open ? 1.0 : 0.0;
+
+            animate height { duration: 440ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            animate opacity { duration: 280ms; delay: 60ms; easing: ease-out; }
+
+            // Each word is drawn once at its wrapped coordinate with its own smooth
+            // fade-in opacity driven from Rust. No cursor/caret is shown.
+            for word in root.live-words: Text {
+                x: 14px + word.x;
+                y: root.live-pad-top - scroll-y + word.y;
+                text: word.text;
+                color: #fbfbfbe6;
+                opacity: word.opacity;
+                font-size: 15px;
+                font-italic: true;
+            }
+
+            // Soft top fade over older lines only when live text exceeds the viewport cap.
+            // Solid 5px cap at the very top prevents half-clipped letters touching the border.
+            Rectangle {
+                x: 1px;
+                y: 1px;
+                width: max(0px, parent.width - 2px);
+                height: 22px;
+                opacity: root.live-overflowing ? 1.0 : 0.0;
+                background: @linear-gradient(180deg, #1f1f1fff 0%, #1f1f1fff 22%, #1f1f1f00 100%);
+                animate opacity { duration: 200ms; easing: ease; }
+            }
+        }
+
+        // Control row (40px tall): sits at the screen-edge side (bottom on bottom placement,
+        // top on top placement).
+        Rectangle {
+            x: 0px;
+            y: root.anchor-top ? 0px : text-region.height;
+            width: parent.width;
+            height: 40px;
+            background: transparent;
+
+            // Left slot: spinner (working), app icon (when available), or pulsing status dot.
+            // Smoothly fades in when expanding from a no-icon compact pill to live preview.
+            Rectangle {
+                x: 10px;
+                y: (parent.height - 18px) / 2;
+                width: 18px;
+                height: 18px;
+                background: transparent;
+                opacity: root.show-left-slot ? 1.0 : 0.0;
+                animate opacity { duration: 240ms; easing: ease; }
+
+                if root.working: Spinner {
+                    x: 1px;
+                    y: 1px;
+                    size: 16px;
+                    phase: root.spinner-phase;
+                }
+
+                if !root.working && root.show-app-icon && root.has-app-icon: Image {
+                    width: 18px;
+                    height: 18px;
+                    source: root.app-icon;
+                    image-fit: contain;
+                }
+
+                if !root.working && !(root.show-app-icon && root.has-app-icon): Rectangle {
+                    width: 18px;
+                    height: 18px;
+                    background: transparent;
+
+                    // Subtle expanding pulse ring when ready.
+                    if root.ready: Rectangle {
+                        property <length> ring-size: 7px + root.pulse-phase * 11px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: ring-size;
+                        height: ring-size;
+                        border-radius: ring-size / 2;
+                        background: #e4e4df33;
+                        opacity: max(0.0, 1.0 - root.pulse-phase);
+                    }
+
+                    Rectangle {
+                        x: (parent.width - 7px) / 2;
+                        y: (parent.height - 7px) / 2;
+                        width: 7px;
+                        height: 7px;
+                        border-radius: 3.5px;
+                        background: root.ready ? #e4e4df : #a3a09a;
+                        opacity: root.ready ? 1.0 : 0.45;
+                        animate opacity { duration: 180ms; easing: ease; }
+                    }
+                }
+            }
+
+            // Center slot: analytical SDF 13-bar waveform (listening) OR status label (working).
+            // Anchor directly to `(parent.width - self.width) / 2` plus only the small
+            // closed-state offset scaled by `(1 - open-t)` so the waveform remains dead-center
+            // in screen space with zero sideways lag as the pill unfolds outward.
+            if !root.working: Waveform {
+                property <length> closed-offset: (10px + (root.show-closed-left ? 30px : 0px)) - (root.rest-width - self.width) / 2;
+                x: (parent.width - self.width) / 2 + closed-offset * (1.0 - open-t);
+                y: (parent.height - self.height) / 2;
+                wave-image: root.wave-image;
+            }
+
+            if root.working: Text {
+                x: 10px + 18px + 12px;
+                y: 0px;
+                width: max(20px, parent.width - (10px + 18px + 12px) - (root.effective-show-close ? 42px : 12px));
+                height: parent.height;
+                text: root.work-label;
+                color: #a3a09a;
+                font-size: 12px;
+                vertical-alignment: center;
+                horizontal-alignment: root.is-live-open ? center : left;
+                overflow: elide;
+            }
+
+            // Elapsed timer: positioned 10px left of the cancel button and fades in with
+            // an 80ms delay on open, matching overlay.css (.stimer) 1:1.
+            Text {
+                x: parent.width - 10px - 22px - 10px - self.preferred-width;
+                y: (parent.height - self.preferred-height) / 2;
+                text: root.timer-text;
+                color: #6f6c66;
+                font-size: 12px;
+                opacity: (root.is-live-open && !root.working) ? 1.0 : 0.0;
+                animate opacity { duration: 240ms; delay: 80ms; easing: ease; }
+            }
+
+            // Cancel button: pinned 10px from the right edge of the expanding card,
+            // smoothly fading in if hidden on the compact pill.
+            CancelButton {
+                x: parent.width - 10px - self.width;
+                y: (parent.height - self.height) / 2;
+                enabled: root.effective-show-close;
+                opacity: root.effective-show-close ? 1.0 : 0.0;
+                animate opacity { duration: 220ms; easing: ease; }
+                clicked => { root.cancel-clicked(); }
+            }
+        }
+    }
+
+    // =========================================================================
+    // 2. STATUS / ERROR NOTICE PILL
+    // =========================================================================
+    if mode == "notice": Rectangle {
+        property <length> enter-y: root.shown ? 0px : (root.anchor-top ? 4px : -4px);
+        animate enter-y { duration: 240ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+
+        width: min(228px, max(120px, root.width - 16px));
+        height: max(46px, notice-txt.preferred-height + 16px);
+        x: (root.width - self.width) / 2;
+        y: (root.anchor-top ? 0px : (root.height - self.height)) + enter-y;
+        border-radius: 16px;
+        border-width: 1px;
+        border-color: #353535;
+        background: #0b0b0b;
+        opacity: root.shown ? 1.0 : 0.0;
+
+        animate opacity { duration: 240ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-top: 4px;
+            padding-bottom: 4px;
+            spacing: 10px;
+            alignment: center;
+
+            Rectangle {
+                width: 26px;
+                height: 26px;
+                border-radius: 6px;
+                background: #202020;
+
+                // Clipboard outline glyph (Lucide Clipboard 16px, strokeWidth 1.6)
+                Path {
+                    x: 5px;
+                    y: 5px;
+                    width: 16px;
+                    height: 16px;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    stroke: #d9d9d6;
+                    stroke-width: 1.6px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    commands: "M 9 3 L 15 3 L 15 6 L 9 6 Z M 15 5 L 18 5 L 18 20 L 6 20 L 6 5 L 9 5";
+                }
+            }
+
+            notice-txt := Text {
+                text: root.notice-text;
+                color: #f4f4f2;
+                font-size: 14px;
+                font-weight: 500;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+        }
+    }
+
+    // =========================================================================
+    // 3. CONFIRMATION OFFER CARD (Copy to Clipboard / Add to Dictionary)
+    // Exact 1:1 match to overlay.css .grain-confirmation-offer
+    // =========================================================================
+    if mode == "clipboard" || mode == "dictionary": Rectangle {
+        property <length> enter-y: root.shown ? 0px : (root.anchor-top ? 4px : -4px);
+        animate enter-y { duration: 240ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+
+        width: min(356px, max(200px, root.width - 16px));
+        height: min(root.height, offer-layout.preferred-height);
+        x: (root.width - self.width) / 2;
+        y: (root.anchor-top ? 0px : (root.height - self.height)) + enter-y;
+        border-radius: 16px;
+        border-width: 1px;
+        border-color: #353535;
+        background: #0b0b0b;
+        clip: true;
+        opacity: root.shown ? 1.0 : 0.0;
+
+        animate opacity { duration: 240ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+
+        offer-layout := VerticalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-top: 20px;
+            padding-bottom: 20px;
+            spacing: 8px;
+            alignment: center;
+
+            Text {
+                text: root.offer-title;
+                color: #c6c6c3;
+                font-size: 13px;
+                font-weight: 500;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+
+            // Dictionary diff row: original (strikethrough) -> corrected (bold)
+            if root.mode == "dictionary": HorizontalLayout {
+                alignment: center;
+                spacing: 12px;
+
+                Rectangle {
+                    width: min(130px, orig-txt.preferred-width);
+                    height: 24px;
+                    clip: true;
+
+                    orig-txt := Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: root.dict-original;
+                        color: #a3a09a;
+                        font-size: 17px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    // Strikethrough line across original word
+                    Rectangle {
+                        x: 0px;
+                        y: parent.height / 2 + 1px;
+                        width: parent.width;
+                        height: 1.2px;
+                        background: #a3a09a;
+                    }
+                }
+
+                // Exact Lucide ArrowRight (14x14 centered vertically)
+                Rectangle {
+                    width: 14px;
+                    height: 24px;
+                    background: transparent;
+
+                    Path {
+                        x: 0px;
+                        y: 5px;
+                        width: 14px;
+                        height: 14px;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        stroke: #a3a09a;
+                        stroke-width: 2px;
+                        stroke-line-cap: round;
+                        stroke-line-join: round;
+                        commands: "M 5 12 L 19 12 M 12 5 L 19 12 L 12 19";
+                    }
+                }
+
+                Text {
+                    max-width: 150px;
+                    height: 24px;
+                    text: root.dict-corrected;
+                    color: #f4f4f2;
+                    font-size: 17px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            // Action buttons (margin-block-start: 10px, gap: 10px)
+            HorizontalLayout {
+                padding-top: 10px;
+                spacing: 10px;
+                alignment: center;
+
+                OfferButton {
+                    label: root.offer-accept;
+                    primary: true;
+                    busy: root.offer-busy;
+                    disabled: root.offer-busy || !root.shown;
+                    clicked => { root.offer-accept-clicked(); }
+                }
+
+                OfferButton {
+                    label: root.offer-decline;
+                    primary: false;
+                    busy: root.offer-busy;
+                    disabled: root.offer-busy || !root.shown;
+                    clicked => { root.offer-decline-clicked(); }
+                }
+            }
+        }
+
+        // Smooth linear countdown bar inset inside the 1px bottom border (inset-inline: 16px)
+        if root.offer-has-countdown: Rectangle {
+            property <length> max-bar-w: max(0px, parent.width - 32px);
+            property <length> bar-w: max-bar-w * clamp(root.countdown-progress, 0.0, 1.0);
+            x: root.rtl ? (parent.width - 16px - bar-w) : 16px;
+            y: parent.height - 3px;
+            width: bar-w;
+            height: 2px;
+            background: #ffffff;
+        }
+    }
+
+    // =========================================================================
+    // 4. AGENT LISTENING / WORKING / SPEAKING NOTCH (Top-Center Screen-Fused)
+    // Instant native replacement for the compact WebView capture notch; hands
+    // off seamlessly to the Agent WebView panel when expanded to chat/Canvas.
+    // =========================================================================
+    if mode == "agent_notch": Rectangle {
+        property <bool> is-working-sliver:
+            root.agent-phase == "working" || root.agent-phase == "speaking";
+        property <bool> is-retracted:
+            !root.agent-expanded || is-working-sliver || root.agent-phase == "closing";
+        // Separate animations for autohide vs resting-sliver modes:
+        // - autohide ON: blooms symmetrically out from top-center nothing (0x0 <-> 300x24)
+        //   with no intermediate resting sliver.
+        // - autohide OFF: expands cleanly out of and back into the 120x6 sliver.
+        property <bool> is-hidden-edge:
+            root.agent-autohide && !is-working-sliver && is-retracted;
+        property <bool> is-sliver:
+            is-working-sliver || (!root.agent-autohide && is-retracted);
+
+        property <length> target-w:
+            is-hidden-edge
+                ? 0px
+                : (is-sliver ? 120px : min(300px, max(120px, root.width)));
+        property <length> target-h:
+            is-hidden-edge
+                ? 0px
+                : ((is-sliver ? 6px : min(24px, max(6px, root.height))) + 1px);
+        property <length> target-r:
+            is-hidden-edge ? 0px : (is-sliver ? 6px : 12px);
+        // Timing mirrors agent.css: the shell grows with --notch-grow (420ms,
+        // --notch-ease) and retracts on close with --notch-close (250ms).
+        property <bool> is-closing: root.agent-phase == "closing";
+
+        width: target-w;
+        height: target-h;
+        x: (root.width - self.width) / 2;
+        // Offset -1px vertically so the top 1px border sits offscreen while left,
+        // right, and bottom keep the exact 1px #ffffff1c hairline (--notch-edge).
+        y: -1px;
+        border-top-left-radius: 0px;
+        border-top-right-radius: 0px;
+        border-bottom-left-radius: target-r;
+        border-bottom-right-radius: target-r;
+        border-width: 1px;
+        border-color: is-retracted ? transparent : #ffffff1c;
+        background: is-sliver ? #030305 : #0a0a0e;
+        // Keep full opacity throughout the 0x0 <-> 300x24 physical center manifold
+        // motion so it reads as a true geometric unfold/fold rather than a fade-pop.
+        opacity: (is-hidden-edge && self.height < 1.5px) ? 0.0 : 1.0;
+        clip: true;
+
+        animate width, height, border-bottom-left-radius, border-bottom-right-radius {
+            duration: is-closing ? 250ms : 420ms;
+            easing: is-closing ? cubic-bezier(0.4, 0, 0.2, 1) : cubic-bezier(0.16, 1, 0.3, 1);
+        }
+        animate background, border-color {
+            duration: is-closing ? 250ms : 420ms;
+            easing: ease;
+        }
+
+        // The light-gray fade rising from the bottom edge (.agent-notch::before):
+        // sized by the shell, so it rides the edge as the notch grows.
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: @linear-gradient(0deg, #ffffff1f 0%, #ffffff00 75%);
+            opacity: is-retracted ? 0.0 : 1.0;
+            animate opacity { duration: is-closing ? 250ms : 420ms; easing: ease; }
+        }
+
+        // Retracted sliver sweeping bar (warm orange-yellow working / cool blue speaking).
+        Image {
+            x: 9px;
+            y: 2.75px;
+            width: max(0px, parent.width - 18px);
+            height: 2.25px;
+            source: root.agent-sliver-image;
+            image-fit: fill;
+            opacity: (is-working-sliver && !is-closing) ? 1.0 : 0.0;
+            animate opacity { duration: 160ms; easing: ease; }
+        }
+
+        // Hover-to-open fill (.agent-notch-fill): a thin bar with tapered ends
+        // growing from the centre out over 500ms; full, the chat opens early.
+        Rectangle {
+            property <length> inset: is-sliver ? 9px : 16px;
+            property <length> max-fill-w: max(0px, parent.width - 2 * inset);
+            property <bool> filling: root.agent-hovering && !is-closing;
+            x: (parent.width - self.width) / 2;
+            // 4px above the visible bottom edge (the shell's last pixel is its hairline).
+            y: is-sliver ? 3.125px : (parent.height - 4px - 1.5px);
+            width: filling ? max-fill-w : 0px;
+            height: 1.5px;
+            opacity: filling ? 1.0 : 0.0;
+            background: @linear-gradient(90deg, #ceced600 0%, #ceced6 20%, #ceced6 80%, #ceced600 100%);
+            animate width {
+                duration: filling ? 500ms : 160ms;
+                easing: filling ? cubic-bezier(0.25, 0.46, 0.45, 0.94) : ease;
+            }
+            animate opacity { duration: filling ? 120ms : 160ms; easing: ease; }
+        }
+
+        // Hover + click anywhere on the notch shell (outside Cancel) opens chat early.
+        notch-ta := TouchArea {
+            enabled: root.agent-phase != "closing";
+            mouse-cursor: pointer;
+            changed has-hover => { root.agent-hover-changed(self.has-hover); }
+            clicked => { root.agent-open-clicked(); }
+        }
+
+        // Compact header (.agent-notch-header): spans the full 24px visible height,
+        // 13px side padding. Content fades out fast (110ms) on close so it never
+        // squishes as the shell folds, and fades in after the growth has started
+        // (agent-notch-fade-in: 220ms, 140ms delay).
+        Rectangle {
+            x: 0px;
+            y: 1px;
+            width: parent.width;
+            height: 24px;
+            background: transparent;
+            opacity: is-retracted ? 0.0 : 1.0;
+            animate opacity {
+                duration: is-retracted ? 110ms : 220ms;
+                delay: is-retracted ? 0ms : 140ms;
+                easing: ease;
+            }
+
+            Text {
+                x: 13px;
+                // Optical center: compensate the font's top accent leading so cap-height
+                // aligns dead-center with the notch and the X icon.
+                y: (parent.height - self.preferred-height) / 2 - 1px;
+                width: max(0px, parent.width - 13px - 8px - 24px - 13px);
+                height: self.preferred-height;
+                text: root.agent-label;
+                color: #f4f3f8;
+                font-size: 12.5px;
+                font-weight: 550;
+                letter-spacing: 0.0625px;
+                horizontal-alignment: root.rtl ? right : left;
+                overflow: elide;
+            }
+
+            // Close / cancel (.agent-notch-close): a 24px round button with the
+            // 14px lucide X, muted until hovered.
+            Rectangle {
+                x: parent.width - 13px - 24px;
+                y: (parent.height - self.height) / 2;
+                width: 24px;
+                height: 24px;
+                border-radius: 12px;
+                background: cancel-ta.has-hover ? #ffffff14 : transparent;
+                animate background { duration: 140ms; easing: ease; }
+
+                Path {
+                    x: 5px;
+                    y: 5px;
+                    width: 14px;
+                    height: 14px;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    stroke: cancel-ta.has-hover ? #f4f3f8 : #a4a3b4;
+                    // lucide's stroke-width 2 in its 24-unit box, drawn at 14px.
+                    stroke-width: 1.17px;
+                    stroke-line-cap: round;
+                    commands: "M 18 6 L 6 18 M 6 6 L 18 18";
+                    animate stroke { duration: 140ms; easing: ease; }
+                }
+
+                cancel-ta := TouchArea {
+                    enabled: !is-retracted;
+                    mouse-cursor: pointer;
+                    clicked => { root.agent-cancel-clicked(); }
+                }
+            }
+        }
+    }
+}

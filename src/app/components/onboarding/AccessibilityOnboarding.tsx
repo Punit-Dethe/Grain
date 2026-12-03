@@ -7,14 +7,27 @@ import {
   checkMicrophonePermission,
   requestMicrophonePermission,
 } from "tauri-plugin-macos-permissions-api";
-import { ArrowRight, Keyboard, Loader2, Mic, RefreshCw } from "lucide-react";
+import {
+  ArrowRight,
+  Check,
+  ChevronLeft,
+  Keyboard,
+  Loader2,
+  Mic,
+  RefreshCw,
+} from "lucide-react";
 import { toast } from "sonner";
 import { commands } from "@/bindings";
 import { useSettings } from "@/hooks/useSettings";
 import { OnboardingLayout } from "./OnboardingLayout";
+import { OnboardingSelect } from "./OnboardingSelect";
 
 interface AccessibilityOnboardingProps {
   onComplete: () => void | Promise<void>;
+  /** Returns to the welcome page; absent when there is nothing before this step. */
+  onBack?: () => void;
+  /** A returning user lost a permission: this is a fix, not a first run. */
+  blocked?: boolean;
 }
 type PermissionStatus = "checking" | "needed" | "waiting" | "granted";
 type PermissionPlatform = "macos" | "windows" | "other";
@@ -25,6 +38,8 @@ interface PermissionsState {
 
 export default function AccessibilityOnboarding({
   onComplete,
+  onBack,
+  blocked = false,
 }: AccessibilityOnboardingProps) {
   const { t } = useTranslation();
   const {
@@ -267,12 +282,39 @@ export default function AccessibilityOnboarding({
     }
   };
 
+  const microphoneWaiting = permissions.microphone === "waiting";
+  const accessibilityWaiting = permissions.accessibility === "waiting";
+  const deviceLabel = (name: string) =>
+    name === "Default" ? t("onboarding.setup.microphone.systemDefault") : name;
+  // The saved device leads the list when it is not plugged in, as before.
+  const microphoneOptions = [
+    ...(audioDevices.some((device) => device.name === selectedMicrophone)
+      ? []
+      : [selectedMicrophone]),
+    ...audioDevices.map((device) => device.name),
+  ].map((name) => ({ value: name, label: deviceLabel(name) }));
+  const copy = blocked
+    ? "onboarding.setup.microphone.blocked"
+    : "onboarding.setup.microphone";
+
   return (
     <OnboardingLayout
-      step={0}
+      step={blocked ? null : 0}
       footer={
         <>
-          <span>{t("onboarding.setup.microphone.footerHint")}</span>
+          {onBack ? (
+            <button
+              type="button"
+              className="onboarding-back"
+              onClick={onBack}
+              disabled={isCompleting}
+            >
+              <ChevronLeft aria-hidden="true" />
+              {t("onboarding.setup.back")}
+            </button>
+          ) : (
+            <span>{t("onboarding.setup.microphone.footerHint")}</span>
+          )}
           <button
             type="button"
             className="onboarding-primary"
@@ -285,123 +327,132 @@ export default function AccessibilityOnboarding({
             }
             onClick={completeMicrophoneStep}
           >
+            {t("onboarding.setup.continue")}
             {isCompleting ? (
               <Loader2 className="spin" aria-hidden="true" />
             ) : (
               <ArrowRight aria-hidden="true" />
             )}
-            {t("onboarding.setup.continue")}
           </button>
         </>
       }
     >
-      <section className="onboarding-microphone-step">
+      <section className="onboarding-step onboarding-microphone-step">
         <div className="onboarding-heading">
-          <h1>{t("onboarding.setup.microphone.title")}</h1>
-          <p>{t("onboarding.setup.microphone.description")}</p>
-        </div>
-        <div className="onboarding-device-field">
-          <div className="onboarding-field-header">
-            <label
-              className="onboarding-field-label"
-              htmlFor="onboarding-microphone"
-            >
-              {t("onboarding.setup.microphone.inputLabel")}
-            </label>
-            <button
-              type="button"
-              className="onboarding-skip"
-              disabled={!microphoneGranted || isRefreshing || isCompleting}
-              onClick={refreshDevices}
-              aria-label={t("onboarding.setup.microphone.refresh")}
-            >
-              <RefreshCw
-                className={isRefreshing ? "spin" : undefined}
-                aria-hidden="true"
-              />
-              {t("onboarding.setup.microphone.refresh")}
-            </button>
-          </div>
-          <div className="onboarding-device-select">
-            <Mic aria-hidden="true" />
-            <select
-              id="onboarding-microphone"
-              className="onboarding-select"
-              value={selectedMicrophone}
-              disabled={
-                !microphoneGranted ||
-                isCompleting ||
-                isUpdating("selected_microphone")
-              }
-              onChange={(event) =>
-                void updateSetting("selected_microphone", event.target.value)
-              }
-            >
-              {!audioDevices.some(
-                (device) => device.name === selectedMicrophone,
-              ) && (
-                <option value={selectedMicrophone}>
-                  {selectedMicrophone === "Default"
-                    ? t("onboarding.setup.microphone.systemDefault")
-                    : selectedMicrophone}
-                </option>
-              )}
-              {audioDevices.map((device) => (
-                <option
-                  key={`${device.index}-${device.name}`}
-                  value={device.name}
-                >
-                  {device.name === "Default"
-                    ? t("onboarding.setup.microphone.systemDefault")
-                    : device.name}
-                </option>
-              ))}
-            </select>
-          </div>
+          <h1>{t(`${copy}.title`)}</h1>
+          <p>{t(`${copy}.description`)}</p>
         </div>
         {isChecking && (
-          <p className="onboarding-support-note" role="status">
+          <p className="onboarding-checking" role="status">
+            <Loader2 className="spin" aria-hidden="true" />
             {t("onboarding.setup.microphone.checking")}
           </p>
         )}
         {!isChecking && !microphoneGranted && (
           <div className="onboarding-permission" role="status">
-            <Mic aria-hidden="true" />
-            <div>
-              <strong>{t("onboarding.permissions.microphone.title")}</strong>
+            <span className="onboarding-permission-icon" aria-hidden="true">
+              <Mic />
+            </span>
+            <div className="onboarding-permission-copy">
+              <strong>{t("onboarding.setup.microphone.accessTitle")}</strong>
               <small>
-                {t("onboarding.permissions.microphone.description")}
+                {t(
+                  microphoneWaiting
+                    ? isWindows
+                      ? "onboarding.setup.microphone.waitingWindows"
+                      : "onboarding.setup.microphone.waitingPrompt"
+                    : "onboarding.setup.microphone.accessDescription",
+                )}
               </small>
             </div>
             <button
               type="button"
-              disabled={permissions.microphone === "waiting"}
+              className="onboarding-primary"
+              disabled={microphoneWaiting}
               onClick={handleGrantMicrophone}
             >
+              {microphoneWaiting && (
+                <Loader2 className="spin" aria-hidden="true" />
+              )}
               {t(
-                permissions.microphone === "waiting"
+                microphoneWaiting
                   ? "onboarding.setup.microphone.waitingPermission"
-                  : "onboarding.setup.microphone.allow",
+                  : isWindows
+                    ? "onboarding.setup.microphone.openSettings"
+                    : "onboarding.setup.microphone.allow",
               )}
             </button>
           </div>
         )}
+        {!isChecking && microphoneGranted && (
+          <>
+            <p className="onboarding-granted" role="status">
+              <span className="onboarding-granted-check" aria-hidden="true">
+                <Check />
+              </span>
+              {t("onboarding.setup.microphone.granted")}
+            </p>
+            <div className="onboarding-device-field">
+              <div className="onboarding-field-header">
+                <span
+                  className="onboarding-field-label"
+                  id="onboarding-microphone-label"
+                >
+                  {t("onboarding.setup.microphone.inputLabel")}
+                </span>
+                <button
+                  type="button"
+                  className="onboarding-skip"
+                  disabled={isRefreshing || isCompleting}
+                  onClick={refreshDevices}
+                  aria-label={t("onboarding.setup.microphone.refresh")}
+                >
+                  <RefreshCw
+                    className={isRefreshing ? "spin" : undefined}
+                    aria-hidden="true"
+                  />
+                  {t("onboarding.setup.microphone.refresh")}
+                </button>
+              </div>
+              <OnboardingSelect
+                labelId="onboarding-microphone-label"
+                icon={<Mic aria-hidden="true" />}
+                value={selectedMicrophone}
+                options={microphoneOptions}
+                disabled={isCompleting || isUpdating("selected_microphone")}
+                onChange={(name) =>
+                  void updateSetting("selected_microphone", name)
+                }
+              />
+            </div>
+          </>
+        )}
         {!isChecking && !accessibilityGranted && (
           <div className="onboarding-permission" role="status">
-            <Keyboard aria-hidden="true" />
-            <div>
+            <span className="onboarding-permission-icon" aria-hidden="true">
+              <Keyboard />
+            </span>
+            <div className="onboarding-permission-copy">
               <strong>{t("onboarding.setup.microphone.shortcutsTitle")}</strong>
               <small>
-                {t("onboarding.setup.microphone.shortcutsDescription")}
+                {t(
+                  accessibilityWaiting
+                    ? "onboarding.setup.microphone.waitingAccessibility"
+                    : "onboarding.setup.microphone.shortcutsDescription",
+                )}
               </small>
             </div>
             <button
               type="button"
-              disabled={permissions.accessibility === "waiting"}
+              className="onboarding-primary"
+              disabled={accessibilityWaiting}
               onClick={handleGrantAccessibility}
             >
+              {accessibilityWaiting && (
+                <Loader2 className="spin" aria-hidden="true" />
+              )}
               {t(
-                permissions.accessibility === "waiting"
+                accessibilityWaiting
                   ? "onboarding.setup.microphone.waitingPermission"
                   : "onboarding.setup.microphone.enableShortcuts",
               )}

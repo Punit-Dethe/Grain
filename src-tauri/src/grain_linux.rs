@@ -9,7 +9,9 @@ use atspi::zbus::{
     Connection, Proxy,
 };
 
-/// Handle the AppImage's Recall helper mode and configure the renderer before GTK starts.
+/// Handle the AppImage's Recall helper mode and restore its Wayland backend
+/// before GTK starts. The WebKitGTK renderer policy lives in Handy's
+/// `webkit_renderer::apply`, which `main` runs right after this.
 pub fn prepare_process() {
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() == Some(OsStr::new("--recall-mcp")) {
@@ -26,30 +28,6 @@ pub fn prepare_process() {
     }
 
     restore_appimage_wayland_backend();
-
-    const DISABLE: &str = "WEBKIT_DISABLE_DMABUF_RENDERER";
-    const FORCE_SHM: &str = "WEBKIT_DMABUF_RENDERER_FORCE_SHM";
-    if std::env::var_os(DISABLE).is_some() || std::env::var_os(FORCE_SHM).is_some() {
-        return;
-    }
-
-    // SAFETY: these accessors read version constants from the linked library.
-    let version = unsafe {
-        (
-            webkit2gtk_sys::webkit_get_major_version(),
-            webkit2gtk_sys::webkit_get_minor_version(),
-        )
-    };
-    // WebKitGTK 2.54 keeps undamaged pixels only on the composited path.
-    // Shared memory bypasses DMA-BUF imports while painting transparent cards.
-    std::env::set_var(
-        if version >= (2, 54) {
-            FORCE_SHM
-        } else {
-            DISABLE
-        },
-        "1",
-    );
 }
 
 /// Only start hidden when a desktop host can make the GTK indicator reachable.

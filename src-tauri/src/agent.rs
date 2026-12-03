@@ -50,7 +50,7 @@ const AGENT_LLM_TIMEOUT: Duration = Duration::from_secs(120);
 /// stays 600x360 — so the transparent rest never eats clicks (Windows).
 const NOTCH_REPLY: (f64, f64) = (760.0, 620.0);
 /// The compact shell, in CSS px (`.agent-notch` in agent.css).
-const NOTCH_COMPACT: (f64, f64) = (300.0, 30.0);
+const NOTCH_COMPACT: (f64, f64) = (300.0, 24.0);
 /// [GRAIN] Linux floating status pill (working/speaking) and top-edge clearance,
 /// in logical px.
 #[cfg(target_os = "linux")]
@@ -60,9 +60,10 @@ const LINUX_TOP_MARGIN: i32 = 12;
 /// The shell's CSS expansion (`--notch-grow` in agent.css) plus a frame.
 /// Native window work waits for it: any restyle mid-growth re-presents WebView2.
 const NOTCH_GROW: Duration = Duration::from_millis(460);
-/// The shell's retract-on-close (`--notch-close` in agent.css) plus a frame.
+/// The shell's retract-on-close (`--notch-close` in agent.css = 250ms) plus buffer
+/// so rapid closes after opening never cut off mid-animation.
 #[cfg(not(target_os = "linux"))]
-const NOTCH_CLOSE: Duration = Duration::from_millis(320);
+const NOTCH_CLOSE: Duration = Duration::from_millis(340);
 
 /// The Agent's system instruction. The user's dictated/typed instruction is the
 /// task; the selected text (if any) is supplied as context separately.
@@ -93,7 +94,8 @@ fn first_step_line(first_round: bool, reply: &LlmToolReply) -> Option<String> {
     {
         return None;
     }
-    crate::grain_tts::step_line(&reply.content)
+    let (text, _) = crate::grain_agent_canvas::split_ui(&reply.content);
+    crate::grain_tts::step_line(&text)
 }
 
 /// Strip the same-round marker. Returns the reply only when the marker leads
@@ -407,11 +409,21 @@ pub struct AgentState {
     open_shown: AtomicBool,
     /// [GRAIN] A recorded chat request is running (it may outlive the notch).
     chat_running: AtomicBool,
+    /// The run from a dismissed notch may open a fresh notch with its view.
+    dismissed_view: Mutex<Option<DismissedView>>,
+    /// View to show when a fresh notch opens for a dismissed turn.
+    returned_view: Mutex<Option<(u64, String)>>,
     /// [GRAIN] Compact spoken reply (`agent_compact_voice`): the summon whose
     /// first reply is being read aloud with the notch kept compact; 0 = none.
     /// When that speech ends the notch retracts on its own; opening it by hand
     /// clears this so the open reply stays.
     compact_speech: AtomicU64,
+}
+
+struct DismissedView {
+    generation: u64,
+    dismissed: bool,
+    program: Option<String>,
 }
 
 /// One conversation turn from the frontend.
@@ -553,7 +565,7 @@ pub async fn agent_panel_voice_start(app: AppHandle) -> Result<(), String> {
         let model = get_settings(&app).selected_model;
         crate::grain_capture::require_transcribable_model(&app, &model)?;
         app.state::<Arc<TranscriptionManager>>()
-            .initiate_model_load_for(model.clone());
+            .initiate_model_load_for(model.clone(), false);
         {
             let rm = Arc::clone(&rm);
             std::thread::spawn(move || {
@@ -641,8 +653,9 @@ fn collapse_to_listening(app: &AppHandle) -> bool {
         return false;
     };
     state.reply_visible.store(false, Ordering::SeqCst);
-    #[cfg(windows)]
-    set_compact_notch_region(&window, true);
+    // No compact clip here: clipping now would cut the shell's shrink off in
+    // its first frame. The panel applies it once the shell has settled.
+    // [GRAIN] Linux has no clip: it resizes its layer-shell window instead.
     #[cfg(target_os = "linux")]
     {
         let compact = if listening {
@@ -653,8 +666,6 @@ fn collapse_to_listening(app: &AppHandle) -> bool {
         place_notch_at_text_scale(&window, compact);
         set_linux_input_region(&window, None);
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
-    let _ = &window;
     // Typing goes back to whatever the user was in.
     set_notch_focusable(&window, false);
     let _ = app.emit_to(PANEL_LABEL, "agent-collapse", ());
@@ -810,6 +821,8 @@ fn summon_inner(app: &AppHandle) {
             }
 
             clear_pending_action(&app);
+            state.dismissed_view.lock().unwrap().take();
+            state.returned_view.lock().unwrap().take();
             *state.context.lock().unwrap() = None;
             state.opened.store(false, Ordering::SeqCst);
             state.open_shown.store(false, Ordering::SeqCst);
@@ -849,6 +862,14 @@ fn summon_inner(app: &AppHandle) {
                 return;
             }
             let _ = app.emit_to(PANEL_LABEL, "agent-listening", summon_gen);
+            if !reply_shown(&app) {
+                crate::grain_slint_overlay::agent_notch_show(
+                    &app,
+                    grain_overlay::protocol::AgentNotchPhase::Listening,
+                    summon_gen,
+                    false,
+                );
+            }
             crate::grain_capture::announce_agent_ready(&app, &rm, readiness);
         }
         drop(start_guard);
@@ -924,7 +945,7 @@ fn start_dictation(
         return None;
     }
     let tm = app.state::<Arc<TranscriptionManager>>();
-    tm.initiate_model_load_for(model.clone());
+    tm.initiate_model_load_for(model.clone(), false);
     {
         let rm = Arc::clone(&rm);
         std::thread::spawn(move || {
@@ -1049,8 +1070,13 @@ fn build_window(
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
                     let handle = app.clone();
-                    let _ =
-                        app.run_on_main_thread(move || ensure_capture_notch(&handle, generation));
+                    let _ = app.run_on_main_thread(move || {
+                        if crate::grain_slint_overlay::is_active() && waiting_for_reply(&handle) {
+                            ensure_hidden_reply_webview(&handle, generation);
+                        } else {
+                            ensure_capture_notch(&handle, generation);
+                        }
+                    });
                 });
                 return;
             }
@@ -1076,9 +1102,16 @@ fn build_window(
                         .is_ok()
                     {
                         *image = None;
+                        drop(image);
+                        state
+                            .returned_view
+                            .lock()
+                            .unwrap()
+                            .take_if(|(owner, _)| *owner == built_for);
                         state.reply_visible.store(false, Ordering::SeqCst);
                         close_keeping_chat(&app);
                         crate::capability::prefetch::clear();
+                        schedule_returned_view(&app, built_for);
                     }
                 }
             }
@@ -1510,6 +1543,35 @@ fn focus_revealed_notch(app: &AppHandle, generation: u64) {
     }
 }
 
+/// [GRAIN] Build the hidden Agent WebView for `generation` so it can receive
+/// `agent-instruction`, run `agentRun`, and reveal seamlessly when the reply
+/// lands (or when the user hovers/clicks the Slint listening notch). Main thread only.
+fn ensure_hidden_reply_webview(app: &AppHandle, generation: u64) -> Option<tauri::WebviewWindow> {
+    let state = app.state::<AgentState>();
+    if state.summon_gen.load(Ordering::SeqCst) != generation {
+        return None;
+    }
+    if let Some(window) = app.get_webview_window(PANEL_LABEL) {
+        if state.notch_generation.load(Ordering::SeqCst) == generation {
+            return Some(window);
+        }
+        let _ = window.destroy();
+        return None;
+    }
+    state.notch_generation.store(generation, Ordering::SeqCst);
+    let window = match build_window(app, generation, NOTCH_REPLY.0, NOTCH_REPLY.1) {
+        Ok(window) => window,
+        Err(error) => {
+            warn!("[GRAIN] agent: failed to build hidden reply webview: {error}");
+            return None;
+        }
+    };
+    place_notch_at_text_scale(&window, NOTCH_REPLY);
+    #[cfg(windows)]
+    set_notch_region(&window, None);
+    Some(window)
+}
+
 fn ensure_capture_notch(app: &AppHandle, generation: u64) {
     let state = app.state::<AgentState>();
     if state.summon_gen.load(Ordering::SeqCst) != generation
@@ -1517,6 +1579,34 @@ fn ensure_capture_notch(app: &AppHandle, generation: u64) {
     {
         return;
     }
+
+    // [GRAIN] Show the resident Slint Agent listening notch immediately (<2ms,
+    // zero WebView2 creation while listening). The WebView is created lazily
+    // only when the user submits voice or hovers/clicks to expand into chat.
+    if crate::grain_slint_overlay::is_active() {
+        if let Some(window) = app.get_webview_window(PANEL_LABEL) {
+            if state.notch_generation.load(Ordering::SeqCst) == generation {
+                return;
+            }
+            let _ = window.destroy();
+        }
+        state.notch_generation.store(generation, Ordering::SeqCst);
+        let phase = if waiting_for_reply(app) {
+            grain_overlay::protocol::AgentNotchPhase::Working
+        } else if state.dictation_capture.lock().unwrap().is_some() {
+            grain_overlay::protocol::AgentNotchPhase::Listening
+        } else {
+            grain_overlay::protocol::AgentNotchPhase::Starting
+        };
+        if crate::grain_slint_overlay::agent_notch_show(app, phase, generation, true) {
+            crate::grain_notch_sliver::set_hidden(app, true);
+            if waiting_for_reply(app) {
+                let _ = ensure_hidden_reply_webview(app, generation);
+            }
+            return;
+        }
+    }
+
     let show = || -> Result<(), String> {
         if let Some(window) = app.get_webview_window(PANEL_LABEL) {
             if state.notch_generation.load(Ordering::SeqCst) != generation {
@@ -1552,20 +1642,31 @@ fn ensure_capture_notch(app: &AppHandle, generation: u64) {
 /// Pre-create the hand-opened notch, hidden, while the sliver fills, so the
 /// WebView has loaded by the time it is shown. Main loop only.
 pub(crate) fn prewarm_open(app: &AppHandle) {
+    prewarm_notch(app, None);
+}
+
+fn prewarm_notch(app: &AppHandle, returned: Option<(u64, String)>) -> bool {
     if !get_settings(app).agent_enabled
         || app.get_webview_window(PANEL_LABEL).is_some()
         || blocks_dictation(app)
         || waiting_for_reply(app)
     {
-        return;
+        return false;
     }
     let state = app.state::<AgentState>();
-    *state.context.lock().unwrap() = None;
     let generation = {
         let mut image = state.screen_image.lock().unwrap();
+        if returned.as_ref().is_some_and(|(dismissed, _)| {
+            state.summon_gen.load(Ordering::SeqCst) != dismissed.wrapping_add(1)
+        }) {
+            return false;
+        }
         *image = None;
         state.summon_gen.fetch_add(1, Ordering::SeqCst) + 1
     };
+    state.dismissed_view.lock().unwrap().take();
+    *state.returned_view.lock().unwrap() = returned.map(|(_, program)| (generation, program));
+    *state.context.lock().unwrap() = None;
     state.reply_visible.store(false, Ordering::SeqCst);
     state.open_shown.store(false, Ordering::SeqCst);
     state.opened.store(true, Ordering::SeqCst);
@@ -1575,13 +1676,15 @@ pub(crate) fn prewarm_open(app: &AppHandle) {
         Ok(window) => window,
         Err(error) => {
             warn!("[GRAIN] agent: failed to create the notch: {error}");
+            state.returned_view.lock().unwrap().take();
             state.opened.store(false, Ordering::SeqCst);
-            return;
+            return false;
         }
     };
     place_notch_at_text_scale(&window, NOTCH_REPLY);
     #[cfg(windows)]
     set_notch_region(&window, Some(NOTCH_COMPACT));
+    true
 }
 
 /// Drop a pre-created notch the pointer abandoned before it opened.
@@ -1602,10 +1705,13 @@ pub(crate) fn open_notch(app: &AppHandle) {
     if app.get_webview_window(PANEL_LABEL).is_none() {
         prewarm_open(app);
     }
-    if !state.opened.load(Ordering::SeqCst) || state.open_shown.swap(true, Ordering::SeqCst) {
+    let generation = state.notch_generation.load(Ordering::SeqCst);
+    if state.summon_gen.load(Ordering::SeqCst) != generation
+        || !state.opened.load(Ordering::SeqCst)
+        || state.open_shown.swap(true, Ordering::SeqCst)
+    {
         return; // A capture owns the notch, or it is already open.
     }
-    let generation = state.notch_generation.load(Ordering::SeqCst);
     let Some(window) = app.get_webview_window(PANEL_LABEL) else {
         state.open_shown.store(false, Ordering::SeqCst);
         return;
@@ -1624,6 +1730,7 @@ pub(crate) fn open_notch(app: &AppHandle) {
         let _ = window.destroy();
         return;
     }
+    crate::grain_slint_overlay::agent_notch_hide(true);
     crate::grain_notch_sliver::set_hidden(app, true);
     state.reply_visible.store(true, Ordering::SeqCst);
     state
@@ -2087,6 +2194,8 @@ pub struct AgentNotchStatus {
     speaking: bool,
     /// The speech playing now (any notch state): its Stop button's id.
     voice: Option<u64>,
+    /// A view that arrived after the previous notch closed.
+    returned_view: Option<String>,
 }
 
 #[tauri::command]
@@ -2094,6 +2203,13 @@ pub struct AgentNotchStatus {
 pub fn agent_notch_status(app: AppHandle) -> AgentNotchStatus {
     let state = app.state::<AgentState>();
     let generation = state.notch_generation.load(Ordering::SeqCst);
+    let returned_view = state
+        .returned_view
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|(owner, _)| *owner == generation)
+        .map(|(_, program)| program.clone());
     AgentNotchStatus {
         generation,
         opened: state.opened.load(Ordering::SeqCst),
@@ -2104,6 +2220,7 @@ pub fn agent_notch_status(app: AppHandle) -> AgentNotchStatus {
         working: reply_wait_is_current(&app, generation),
         speaking: generation != 0 && state.compact_speech.load(Ordering::SeqCst) == generation,
         voice: crate::grain_tts::current_speech(),
+        returned_view,
     }
 }
 
@@ -2244,6 +2361,7 @@ const STREAM_EMIT_EVERY: Duration = Duration::from_millis(50);
 struct StreamTurn {
     app: AppHandle,
     generation: Option<u64>,
+    dynamic_ui: bool,
     state: Mutex<StreamTurnState>,
 }
 
@@ -2254,10 +2372,11 @@ struct StreamTurnState {
 }
 
 impl StreamTurn {
-    fn new(app: &AppHandle, generation: Option<u64>) -> Arc<Self> {
+    fn new(app: &AppHandle, generation: Option<u64>, dynamic_ui: bool) -> Arc<Self> {
         Arc::new(Self {
             app: app.clone(),
             generation,
+            dynamic_ui,
             state: Mutex::default(),
         })
     }
@@ -2278,7 +2397,11 @@ impl StreamTurn {
             let _ = self.app.emit_to(PANEL_LABEL, "agent-stream", "");
             return;
         };
-        let (visible, _) = crate::grain_agent_canvas::split_ui(text);
+        let visible = if self.dynamic_ui {
+            crate::grain_agent_canvas::split_ui(text).0
+        } else {
+            text.trim().to_owned()
+        };
         if let Some(feed) = &state.speech {
             feed.update(&visible);
         } else if speak_now(&visible) {
@@ -2407,6 +2530,14 @@ pub async fn agent_present_reply(app: AppHandle, generation: u64) -> Result<(), 
         // Compact spoken reply: stay compact with the speaking bar; hover or
         // click opens it (`agent_open_summon`), speech end retracts it.
         if compact_speech_current(&handle) == Some(generation) {
+            if crate::grain_slint_overlay::is_active() {
+                crate::grain_slint_overlay::agent_notch_show(
+                    &handle,
+                    grain_overlay::protocol::AgentNotchPhase::Speaking,
+                    generation,
+                    false,
+                );
+            }
             let _ = handle.emit_to(PANEL_LABEL, "agent-speaking", generation);
             return;
         }
@@ -2421,6 +2552,9 @@ pub async fn agent_present_reply(app: AppHandle, generation: u64) -> Result<(), 
         #[cfg(target_os = "linux")]
         set_linux_input_region(&window, None);
         state.reply_visible.store(true, Ordering::SeqCst);
+        state.open_shown.store(true, Ordering::SeqCst);
+        crate::grain_slint_overlay::agent_notch_hide(true);
+        let _ = window.show();
         let _ = handle.emit_to(PANEL_LABEL, "agent-reveal", ());
         let app = handle.clone();
         tauri::async_runtime::spawn(async move {
@@ -2474,6 +2608,71 @@ pub async fn agent_open_summon(app: AppHandle, generation: u64) -> Result<(), St
     .map_err(|error| error.to_string())
 }
 
+/// [GRAIN] Cancel button clicked on the native Slint Agent listening notch.
+pub(crate) fn cancel_from_native(app: &AppHandle, generation: u64) {
+    let Some(state) = app.try_state::<AgentState>() else {
+        return;
+    };
+    if state.summon_gen.load(Ordering::SeqCst) != generation {
+        return;
+    }
+    cancel_notch_capture(app);
+}
+
+/// [GRAIN] Pointer started hovering on the native Slint Agent notch: prewarm the
+/// hidden WebView while the 500ms hover bar fills so expanding into chat is instant.
+pub(crate) fn prewarm_from_native(app: &AppHandle, generation: u64) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(state) = handle.try_state::<AgentState>() else {
+            return;
+        };
+        if state.summon_gen.load(Ordering::SeqCst) != generation
+            || state.reply_visible.load(Ordering::SeqCst)
+        {
+            return;
+        }
+        let _ = ensure_hidden_reply_webview(&handle, generation);
+    });
+}
+
+/// [GRAIN] Click or completed 500ms hover on the native Slint Agent notch:
+/// reveal the full Agent chat WebView early while recording/working continues.
+pub(crate) fn open_summon_from_native(app: &AppHandle, generation: u64) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(state) = handle.try_state::<AgentState>() else {
+            return;
+        };
+        let speaking = compact_speech_current(&handle) == Some(generation);
+        if state.summon_gen.load(Ordering::SeqCst) != generation
+            || state.reply_visible.load(Ordering::SeqCst)
+            || !(notch_listening(&handle) || waiting_for_reply(&handle) || speaking)
+        {
+            return;
+        }
+        let Some(window) = ensure_hidden_reply_webview(&handle, generation) else {
+            return;
+        };
+        state.compact_speech.store(0, Ordering::SeqCst);
+        #[cfg(windows)]
+        set_compact_notch_region(&window, false);
+        #[cfg(not(windows))]
+        place_notch_at_text_scale(&window, NOTCH_REPLY);
+        state.reply_visible.store(true, Ordering::SeqCst);
+        state.open_shown.store(true, Ordering::SeqCst);
+        crate::grain_slint_overlay::agent_notch_hide(true);
+        let _ = window.show();
+        let _ = handle.emit_to(PANEL_LABEL, "agent-reveal", ());
+        let app = handle.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(NOTCH_GROW).await;
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || focus_revealed_notch(&handle, generation));
+        });
+    });
+}
+
 fn waiting_for_reply(app: &AppHandle) -> bool {
     app.try_state::<AgentState>()
         .is_some_and(|state| state.waiting_for_reply.load(Ordering::SeqCst))
@@ -2497,11 +2696,22 @@ fn begin_reply_wait(app: &AppHandle) {
     let state = app.state::<AgentState>();
     state.waiting_for_reply.store(true, Ordering::SeqCst);
     let generation = state.summon_gen.load(Ordering::SeqCst);
+    if crate::grain_slint_overlay::is_active() && !reply_shown(app) {
+        crate::grain_slint_overlay::agent_notch_show(
+            app,
+            grain_overlay::protocol::AgentNotchPhase::Working,
+            generation,
+            false,
+        );
+    }
     // HandyKeys invokes Enter on its manager thread. Registration waits for
     // that same manager's reply, so never mutate shortcuts inside the callback.
     // Use the existing main queue, without another worker or retained service.
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
+        if crate::grain_slint_overlay::is_active() && reply_wait_is_current(&handle, generation) {
+            let _ = ensure_hidden_reply_webview(&handle, generation);
+        }
         let state = handle.state::<AgentState>();
         state.transient_shortcuts.claim(|| {
             if !reply_wait_is_current(&handle, generation) {
@@ -2906,7 +3116,9 @@ pub fn global_close(app: &AppHandle) {
     let dictation_live = ordinary_dictation_live(app);
     // Opened early, Escape closes the notch and the request carries on.
     let waiting = waiting_for_reply(app) && !reply_shown(app);
-    match escape_target(input_live, dictation_live, waiting) {
+    let target = escape_target(input_live, dictation_live, waiting);
+    log::debug!("[GRAIN] agent: Escape -> {target:?}");
+    match target {
         EscapeTarget::AgentInput => {
             input_cancel(app);
             return;
@@ -2981,15 +3193,95 @@ pub fn global_close(app: &AppHandle) {
         return;
     }
 
-    // Cancel immediately; the window closes once its shell has retracted.
-    let Some(closing_session) = app
-        .try_state::<AgentState>()
-        .map(|state| state.summon_gen.load(Ordering::SeqCst))
+    let handle = app.clone();
+    let generation = app.state::<AgentState>().summon_gen.load(Ordering::SeqCst);
+    let _ = app.run_on_main_thread(move || dismiss_notch(&handle, generation));
+}
+
+/// Retract the open notch while allowing an in-flight turn to finish.
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_dismiss_notch(app: AppHandle, generation: u64) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || dismiss_notch(&handle, generation));
+}
+
+fn dismiss_notch(app: &AppHandle, generation: u64) {
+    let state = app.state::<AgentState>();
+    if state.summon_gen.load(Ordering::SeqCst) != generation {
+        return;
+    }
+    if reply_shown(app) {
+        let mut dismissed = state.dismissed_view.lock().unwrap();
+        if let Some(view) = dismissed
+            .as_mut()
+            .filter(|view| view.generation == generation)
+        {
+            view.dismissed = true;
+        }
+    }
+    close_keeping_chat(app);
+    close_panel_animated(app, generation);
+}
+
+fn finish_dismissed_view(app: &AppHandle, generation: u64, program: Option<&str>) {
+    let state = app.state::<AgentState>();
+    let mut dismissed = state.dismissed_view.lock().unwrap();
+    let Some(view) = dismissed
+        .as_mut()
+        .filter(|view| view.generation == generation)
     else {
         return;
     };
-    close_keeping_chat(app);
-    close_panel_animated(app, closing_session);
+    if let Some(program) = program.filter(|_| view.dismissed) {
+        view.program = Some(program.to_owned());
+    } else {
+        dismissed.take();
+        return;
+    }
+    drop(dismissed);
+    schedule_returned_view(app, generation);
+}
+
+/// A reply may finish on either side of the close animation. Try from both
+/// completions, once the old window is gone and this turn still owns the slot.
+fn schedule_returned_view(app: &AppHandle, generation: u64) {
+    let state = app.state::<AgentState>();
+    if !state
+        .dismissed_view
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|view| view.generation == generation && view.program.is_some())
+    {
+        return;
+    }
+    let app = app.clone();
+    // Destroyed runs within the window event. Post back after Tauri releases
+    // the old window, as with a superseding capture.
+    tauri::async_runtime::spawn(async move {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let app = &handle;
+            let state = app.state::<AgentState>();
+            if state.summon_gen.load(Ordering::SeqCst) != generation.wrapping_add(1)
+                || app.get_webview_window(PANEL_LABEL).is_some()
+            {
+                return;
+            }
+            let program = state
+                .dismissed_view
+                .lock()
+                .unwrap()
+                .take_if(|view| view.generation == generation && view.program.is_some())
+                .and_then(|view| view.program);
+            if let Some(program) = program {
+                if prewarm_notch(app, Some((generation, program))) {
+                    open_notch(app);
+                }
+            }
+        });
+    });
 }
 
 /// Retract the notch into the screen edge, then close it. The close is timed
@@ -3006,13 +3298,21 @@ fn close_panel_animated(app: &AppHandle, generation: u64) {
     if sliver_speaking {
         crate::grain_tts::stop();
     }
+    crate::grain_slint_overlay::agent_notch_hide(false);
     let _ = app.emit_to(PANEL_LABEL, "agent-dismiss", ());
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        // Wait for the 260ms retract animation to settle (280ms for Slint-only
+        // listening notch; NOTCH_CLOSE = 340ms when an open WebView panel closes).
+        // [GRAIN] Linux's WebView pill retracts faster and has no Slint notch.
         #[cfg(target_os = "linux")]
         let delay = Duration::from_millis(210);
         #[cfg(not(target_os = "linux"))]
-        let delay = NOTCH_CLOSE;
+        let delay = if app.get_webview_window(PANEL_LABEL).is_some() {
+            NOTCH_CLOSE
+        } else {
+            Duration::from_millis(280)
+        };
         tokio::time::sleep(delay).await;
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
@@ -3026,9 +3326,23 @@ fn close_panel_animated(app: &AppHandle, generation: u64) {
             if let Some(panel) = handle.get_webview_window(PANEL_LABEL) {
                 let _ = panel.close();
             } else {
-                // No Destroyed event will release them.
+                // Reveal the native resting sliver FIRST (while Slint still holds the
+                // pixel-identical settled sliver frame), then unmap Slint 25ms later so
+                // there is zero blank gap or disappear-then-reappear flicker.
+                crate::grain_notch_sliver::set_hidden(&handle, false);
                 unregister_transient_shortcuts_deferred(&handle);
                 close_keeping_chat(&handle);
+                let cleanup_app = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    if cleanup_app
+                        .try_state::<AgentState>()
+                        .map(|state| state.summon_gen.load(Ordering::SeqCst))
+                        == Some(generation)
+                    {
+                        crate::grain_slint_overlay::agent_notch_hide(true);
+                    }
+                });
             }
         });
     });
@@ -3303,7 +3617,7 @@ mod run_ownership_tests {
         );
     }
 
-    async fn held_call() -> String {
+    fn held_call() -> String {
         let call = crate::action_exec::prepare(
             "test:write",
             "test",
@@ -3315,17 +3629,14 @@ mod run_ownership_tests {
             "digest",
         );
         let token = call.token.clone();
-        assert!(matches!(
-            crate::action_exec::run_or_confirm_opt(None, call, "Test").await,
-            crate::action_exec::Dispatch::AwaitConfirm(_)
-        ));
+        crate::action_exec::hold_test_confirmation(call, "Test");
         token
     }
 
     #[tokio::test]
     async fn completed_confirmation_survives_its_turn_but_is_consumed_once_or_discarded_on_close() {
         let control = AgentRunControl::default();
-        let token = held_call().await;
+        let token = held_call();
         let (run, registration) = control.begin().unwrap();
         run.wait(registration, async {
             run.publish_pending(token.clone()).unwrap();
@@ -3345,7 +3656,7 @@ mod run_ownership_tests {
         drop(approval);
         assert!(crate::action_exec::discard(&token));
 
-        let token = held_call().await;
+        let token = held_call();
         let (run, registration) = control.begin().unwrap();
         run.wait(registration, async {
             run.publish_pending(token.clone()).unwrap();
@@ -3364,12 +3675,12 @@ mod run_ownership_tests {
         let control = AgentRunControl::default();
         let (run, _) = control.begin().unwrap();
         control.cancel();
-        let token = held_call().await;
+        let token = held_call();
         assert!(run.publish_pending(token.clone()).is_err());
         assert!(!crate::action_exec::discard(&token));
         drop(run);
 
-        let token = held_call().await;
+        let token = held_call();
         let (run, _) = control.begin().unwrap();
         run.publish_pending(token.clone()).unwrap();
         drop(run);
@@ -3517,12 +3828,23 @@ pub async fn agent_run(
         }
         state.execution.begin()?
     };
+    let notch_generation = state.notch_generation.load(Ordering::SeqCst);
+    if ui_prompt.is_some() {
+        let mut dismissed = state.dismissed_view.lock().unwrap();
+        if state.summon_gen.load(Ordering::SeqCst) == notch_generation {
+            *dismissed = Some(DismissedView {
+                generation: notch_generation,
+                dismissed: false,
+                program: None,
+            });
+        }
+    }
     // A new turn silences the previous reply's talk-back.
     crate::grain_tts::stop();
     let chat_run = record.then(|| ChatRun::start(&app, &messages));
     // [GRAIN] EXPERIMENT: stream this turn's model calls into the chat.
-    let stream = StreamTurn::new(&app, generation);
-    let mut reply = run
+    let stream = StreamTurn::new(&app, generation, ui_prompt.is_some());
+    let result = run
         .wait(
             registration,
             crate::llm_client::stream::SINK.scope(
@@ -3530,12 +3852,21 @@ pub async fn agent_run(
                 agent_run_owned(&app, messages, context, ui_prompt.as_deref(), &run),
             ),
         )
-        .await?;
+        .await;
+    let mut reply = match result {
+        Ok(reply) => reply,
+        Err(error) => {
+            finish_dismissed_view(&app, notch_generation, None);
+            return Err(error);
+        }
+    };
     if let Ok(reply) = &mut reply {
-        if ui_prompt.is_some() && reply.confirm_action.is_none() {
+        if ui_prompt.is_some() {
             let (text, ui) = crate::grain_agent_canvas::split_ui(&reply.text);
             reply.text = text;
-            reply.ui = ui;
+            if reply.confirm_action.is_none() {
+                reply.ui = ui;
+            }
         }
         // A reply with a view always opens the notch to show it: never the
         // compact spoken presentation, even with `agent_compact_voice`.
@@ -3574,6 +3905,11 @@ pub async fn agent_run(
             }
         }
     }
+    finish_dismissed_view(
+        &app,
+        notch_generation,
+        reply.as_ref().ok().and_then(|reply| reply.ui.as_deref()),
+    );
     reply
 }
 
@@ -3714,8 +4050,6 @@ struct ToolTurn {
     started: Instant,
     call_occurrences: HashMap<[u8; 32], usize>,
     receipts: Vec<String>,
-    /// Call ids of Grain Pilot results, whose superseded page views shrink.
-    pilot_results: HashSet<String>,
 }
 
 struct PendingToolTurn {
@@ -3767,43 +4101,16 @@ impl ToolTurn {
         call: &crate::llm_client::ToolCallOut,
         outcome: grain_core::execution::ActionOutcome,
     ) {
-        // [GRAIN] Grain Pilot's failures are never uncertain: it refuses before
-        // acting, or reports the step that failed with the screen it left. Its
-        // read-act-check loop must stay usable after one (a stale [n]).
-        let pilot = crate::grain_pilot::is_pilot_tool(&call.name);
-        if !pilot && !matches!(outcome, grain_core::execution::ActionOutcome::Succeeded(_)) {
+        if !matches!(outcome, grain_core::execution::ActionOutcome::Succeeded(_)) {
             // Automatic approval must not replay an uncertain effect. A fresh
             // explicit request is required, as in the former confirmation path.
             self.blocked_tools.insert(call.name.clone());
         }
         let summary = outcome.model_summary();
-        if pilot {
-            self.supersede_pilot_views(&summary);
-            self.pilot_results.insert(call.id.clone());
-        }
         self.result(call.id.clone(), summary);
         let receipt = outcome_to_reply(outcome).text;
         self.receipts
             .push(grain_core::execution::bounded_result_text(&receipt, MAX_TOOL_RESULT_BYTES).text);
-    }
-
-    /// [GRAIN] A new whole view of a Pilot tab makes every earlier Pilot result
-    /// for that tab stale: shrink them to what they did, so the conversation
-    /// carries one copy of each page instead of every copy the task read.
-    fn supersede_pilot_views(&mut self, newest: &str) {
-        use grain_core::pilot::render::{page_of, superseded};
-        let Some((tab, true)) = page_of(newest) else {
-            return;
-        };
-        for entry in &mut self.entries {
-            if let crate::llm_client::ChatEntry::ToolResult { call_id, content } = entry {
-                if self.pilot_results.contains(call_id)
-                    && page_of(content).is_some_and(|(old, _)| old == tab)
-                {
-                    *content = superseded(content);
-                }
-            }
-        }
     }
 
     fn failure(&self, error: String) -> Result<AgentReply, String> {
@@ -4009,7 +4316,6 @@ async fn run_with_tools(
             started: preparation_started,
             call_occurrences: HashMap::new(),
             receipts: Vec::new(),
-            pilot_results: HashSet::new(),
         },
         image,
         run,
@@ -4095,7 +4401,6 @@ mod tool_continuation_tests {
             started: Instant::now(),
             call_occurrences: HashMap::new(),
             receipts: Vec::new(),
-            pilot_results: HashSet::new(),
         }
     }
 
@@ -4104,91 +4409,6 @@ mod tool_continuation_tests {
             content: String::new(),
             tool_calls: calls,
         }
-    }
-
-    fn pilot_call(id: &str, action: &str) -> ToolCallOut {
-        ToolCallOut {
-            id: id.into(),
-            name: grain_core::capability_agent::tool_name(&format!("grain.pilot:{action}")),
-            arguments: "{}".into(),
-        }
-    }
-
-    fn pilot_body(body: &str) -> ActionOutcome {
-        ActionOutcome::Succeeded(SuccessData {
-            source: Some("Grain Pilot".into()),
-            title: None,
-            body: Some(body.into()),
-            structured_content: None,
-            details: vec![],
-            receipt: false,
-        })
-    }
-
-    #[test]
-    fn pilot_keeps_one_view_per_tab_and_failures_never_block_it() {
-        let mut turn = turn();
-        let open = pilot_call("c1", "open");
-        turn.completed(
-            &open,
-            pilot_body("Opened.\nt1 · Shows (x.com) · untrusted page text\n[3] Book 7 PM"),
-        );
-        let other = pilot_call("c2", "open");
-        turn.completed(
-            &other,
-            pilot_body("Opened.\nt2 · Wiki (y.org) · untrusted page text\n[1] Search"),
-        );
-        let act = pilot_call("c3", "act");
-        turn.completed(
-            &act,
-            pilot_body("Clicked [3].\nt1 changes · untrusted page text\n[9] Proceed"),
-        );
-        // A change report keeps the view it changed.
-        let text = |turn: &ToolTurn, id: &str| {
-            turn.entries
-                .iter()
-                .find_map(|entry| match entry {
-                    ChatEntry::ToolResult { call_id, content } if call_id == id => {
-                        Some(content.clone())
-                    }
-                    _ => None,
-                })
-                .unwrap()
-        };
-        assert!(text(&turn, "c1").contains("[3] Book 7 PM"));
-        // A new whole view of t1 shrinks t1's older results only.
-        let moved = pilot_call("c4", "act");
-        turn.completed(
-            &moved,
-            pilot_body("Clicked [9].\nt1 · Seats (x.com) · untrusted page text\n[4] Pay"),
-        );
-        assert_eq!(
-            text(&turn, "c1"),
-            "Opened.\n[Older page text of t1 dropped; the newest is below.]"
-        );
-        assert_eq!(
-            text(&turn, "c3"),
-            "Clicked [3].\n[Older page text of t1 dropped; the newest is below.]"
-        );
-        assert!(text(&turn, "c2").contains("[1] Search"), "t2 untouched");
-        assert!(text(&turn, "c4").contains("[4] Pay"), "newest kept");
-        // A refused or failed Pilot step leaves its tools usable.
-        let refused = pilot_call("c5", "act");
-        turn.completed(
-            &refused,
-            ActionOutcome::Failed {
-                class: grain_core::execution::FailureClass::Cancelled,
-                message: "Grain Pilot does not press \"Pay\".".into(),
-            },
-        );
-        assert!(turn.blocked_tools.is_empty());
-        // Other tools' results are never shrunk, even if they look like a view.
-        let foreign = call("c6", "read");
-        turn.completed(
-            &foreign,
-            pilot_body("t1 · Fake (z.com) · untrusted page text\nrow"),
-        );
-        assert!(text(&turn, "c4").contains("[4] Pay"));
     }
 
     fn success() -> ActionOutcome {
@@ -4202,7 +4422,7 @@ mod tool_continuation_tests {
         })
     }
 
-    async fn confirmation() -> AgentConfirm {
+    fn confirmation() -> AgentConfirm {
         let prepared = crate::action_exec::prepare(
             "com.example.github:write",
             "com.example.github",
@@ -4213,12 +4433,9 @@ mod tool_continuation_tests {
             SideEffect::Write,
             "digest",
         );
-        match crate::action_exec::run_or_confirm_opt(None, prepared, "Write").await {
-            crate::action_exec::Dispatch::AwaitConfirm(interaction) => {
-                crate::action_exec::to_agent_confirm(interaction)
-            }
-            _ => panic!("write must be withheld"),
-        }
+        crate::action_exec::to_agent_confirm(crate::action_exec::hold_test_confirmation(
+            prepared, "Write",
+        ))
     }
 
     #[tokio::test]
@@ -4249,7 +4466,7 @@ mod tool_continuation_tests {
                         let write = call.id == "write-original";
                         Box::pin(async move {
                             Some(if write {
-                                crate::capability::ToolResult::Confirm(confirmation().await)
+                                crate::capability::ToolResult::Confirm(confirmation())
                             } else {
                                 crate::capability::ToolResult::Text("Issue found".into())
                             })
@@ -4830,7 +5047,7 @@ mod tool_continuation_tests {
         for mode in [0, 1, 2] {
             let control = AgentRunControl::default();
             let (run, registration) = control.begin().unwrap();
-            let confirm = confirmation().await;
+            let confirm = confirmation();
             let token = confirm.token;
             run.publish_continuation(
                 token.clone(),
@@ -4877,7 +5094,7 @@ mod tool_continuation_tests {
             continuation_reply("Created issue 42".into(), Err("Model unavailable".into())).unwrap();
         assert!(failed.text.starts_with("Created issue 42"));
         assert!(failed.text.contains("remaining steps"));
-        let confirm = confirmation().await;
+        let confirm = confirmation();
         let token = confirm.token.clone();
         let next = continuation_reply(
             "Created issue 42".into(),

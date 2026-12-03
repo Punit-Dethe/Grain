@@ -73,10 +73,9 @@ mod grain_agent_link; // [GRAIN] link buttons in Agent replies, opened by the ho
 mod grain_notch_sliver; // [GRAIN] native always-on Agent notch sliver (no WebView)
 mod grain_onboarding; // [GRAIN] where a launching app lands: onboarding / permissions / app
 mod grain_overlay; // [GRAIN] presentation adapter; handy/overlay.rs owns native window lifecycle
+mod grain_slint_overlay; // [GRAIN] resident native Slint dictation overlay worker bridge
 mod grain_post_process; // [GRAIN] multi-provider post-processing (rewrite of upstream's single-provider path)
-mod grain_compiled_tools; // [GRAIN] registry of Agent tool providers compiled into Grain (Pilot, Recall)
-mod grain_pilot; // [GRAIN] Grain Pilot: the Agent in the user's own browser through the Grain Pilot extension
-mod grain_browser_link; // [GRAIN] Grain Pilot: native messaging link to the browser extension
+mod grain_compiled_tools; // [GRAIN] registry of Agent tool providers compiled into Grain (Recall)
 mod grain_tts; // [GRAIN] Agent talk-back: on-device Phonon TTS, loaded only while speaking
 mod grain_models; // [GRAIN] extra STT models appended to the catalog (Fluid Speech Pro)
 mod grain_model_files; // [GRAIN] pinned, verified files for Grain's own models (talk-back voice, Meet diarizer)
@@ -95,6 +94,12 @@ mod grain_window_geometry; // [GRAIN] scale-aware main-window sizing within the 
 mod helpers;
 #[path = "handy/input.rs"]
 mod input;
+#[path = "handy/language_detection/mod.rs"]
+mod language_detection;
+#[path = "handy/languages.rs"]
+mod languages;
+#[path = "handy/notices.rs"]
+mod notices;
 mod paste_catch; // [GRAIN] safety net for a dictation paste that misses the text field
 pub(crate) use grain_llm_client as llm_client;
 #[path = "handy/overlay.rs"]
@@ -120,6 +125,9 @@ mod pill_icon; // [GRAIN] pill identity — the foreground app's icon → pill
 pub mod portable;
 #[cfg(feature = "agent-harness")]
 pub use grain_agent_harness::portable;
+#[cfg(target_os = "linux")]
+#[path = "handy/primary_selection.rs"]
+mod primary_selection;
 mod prompt_record; // [GRAIN] Prompt Record: split content vs spoken AI instruction at the shortcut mark
 mod rolling; // [GRAIN] Parakeet TDT Flow capture and scheduling service
 #[path = "handy/secure_input.rs"]
@@ -132,12 +140,16 @@ mod surface_watch; // [GRAIN] follow the foreground app mid-session
 mod tdt_flow; // [GRAIN] capability-gated stateless TDT window adapter/accumulator
 #[path = "handy/transcription_coordinator.rs"]
 mod transcription_coordinator;
+#[path = "handy/transcription_hook.rs"]
+mod transcription_hook;
 #[path = "handy/tray.rs"]
 mod tray;
 #[path = "handy/tray_i18n.rs"]
 mod tray_i18n;
 #[path = "handy/utils.rs"]
 mod utils;
+#[path = "handy/webkit_renderer.rs"]
+pub mod webkit_renderer;
 
 pub use cli::CliArgs;
 pub use utils::env_flag_enabled;
@@ -149,6 +161,10 @@ mod grain_agent_probe;
 #[cfg(any(test, not(feature = "agent-harness")))]
 use specta_typescript::{BigIntExportBehavior, Typescript};
 use tauri_specta::{collect_commands, collect_events, Builder};
+#[cfg(target_os = "linux")]
+pub use utils::apply_handy_gdk_backend;
+#[cfg(target_os = "linux")]
+pub use utils::{disable_gamescope_wsi_layer, gamescope_wsi_disabled_by_handy};
 
 use env_filter::Builder as EnvFilterBuilder;
 use managers::audio::AudioRecordingManager;
@@ -226,10 +242,10 @@ fn build_console_filter() -> env_filter::Filter {
     builder.build()
 }
 
-/// [GRAIN] Build the main settings window (hidden). Called eagerly during
-/// setup, like upstream, so the UI is already loaded when the window is first
-/// shown; `show_main_window` only rebuilds it if it is somehow missing. Sets
-/// the portable data_directory like the original setup did.
+/// [GRAIN] Build the main settings window (hidden). Built only when it is
+/// about to be shown (`show_main_window`) and destroyed again when it is
+/// closed, so an idle Grain pays for no settings WebView. Sets the portable
+/// data_directory like the original setup did.
 fn build_main_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     let monitor = app
         .primary_monitor()
@@ -365,9 +381,9 @@ fn show_main_window(app: &AppHandle) {
             log::error!("Failed to set activation policy to Regular: {}", e);
         }
     }
-    // [GRAIN] The window is built at startup and only hidden on close; rebuild
-    // it only as a fallback if it is missing. Every reopen path (tray,
-    // single-instance, macOS Reopen) lands here.
+    // [GRAIN] The window exists only while it is open: closing destroys it,
+    // so every reopen path (tray, single-instance, macOS Reopen) builds it
+    // here. The open pays a WebView start; idle pays nothing.
     let main_window = match app.get_webview_window("main") {
         Some(w) => w,
         None => match build_main_window(app) {
@@ -456,7 +472,7 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     app_handle.manage(transcription_manager.clone());
     app_handle.manage(history_manager.clone());
     app_handle.manage(TranscriptionJobManager::new(app_handle));
-    app_handle.manage(tray::CurrentTrayIconState::new());
+    app_handle.manage(tray::TrayState::new());
     // [GRAIN] Flow owns capture scheduling but no model engine. Its serial worker
     // leases the shared TranscriptionManager model for stateless Parakeet TDT
     // windows, keeping one resident model across Batch/Flow/Native ASR.
@@ -468,7 +484,16 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     overlay::update_overlay_enabled_cache(
         settings::get_settings(&app_handle).overlay_style != settings::OverlayStyle::None,
     );
-    overlay::create_recording_overlay(&app_handle);
+    // [GRAIN] Start the resident low-RAM native Slint dictation overlay worker
+    // (1 MB RAM on Windows, instant show without idle-destroy cold start).
+    // Agent & Recall overlays stay in WebView.
+    grain_slint_overlay::init(&app_handle);
+    // [GRAIN] Fallback when native Slint binary is absent: WebView overlay is
+    // built on demand (Windows/Linux) or resident NSPanel (macOS).
+    #[cfg(target_os = "macos")]
+    if !grain_slint_overlay::is_active() {
+        overlay::create_recording_overlay(&app_handle);
+    }
     #[cfg(target_os = "linux")]
     grain_overlay::listen_for_capture_failures(app_handle);
     // [GRAIN] One shared reqwest::Client for outbound AI text requests.
@@ -514,7 +539,7 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     // Choose the appropriate initial icon based on theme
     let initial_icon_path = tray::get_icon_path(initial_theme, tray::TrayIconState::Idle, false);
 
-    let mut tray_builder = TrayIconBuilder::new()
+    let mut tray_builder = TrayIconBuilder::with_id("handy")
         .tooltip(tray::tray_tooltip())
         .icon_as_template(true);
     match app_handle
@@ -564,6 +589,9 @@ fn initialize_core_logic(app_handle: &AppHandle) {
                 // Full explanation lives in the settings-window banner
                 show_main_window(app);
             }
+            "notice" => {
+                show_main_window(app);
+            }
             "copy_last_transcript" => {
                 tray::copy_last_transcript(app);
             }
@@ -608,8 +636,19 @@ fn initialize_core_logic(app_handle: &AppHandle) {
                             log::error!("Failed to switch model via tray: {}", e);
                         }
                     }
-                    tray::update_tray_menu(&app_clone, None);
+                    tray::update_tray_menu(&app_clone);
                 });
+            }
+            id if id.starts_with("language_select:") => {
+                let language = id.strip_prefix("language_select:").unwrap().to_string();
+                if let Err(e) =
+                    shortcut::change_selected_language_setting(app.clone(), language.clone())
+                {
+                    log::error!("Failed to switch language via tray: {}", e);
+                    return;
+                }
+                log::info!("Language switched to {} via tray.", language);
+                tray::rebuild_tray_menu(app);
             }
             _ => {}
         })
@@ -622,7 +661,7 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     }
 
     // Initialize tray menu with idle state
-    utils::update_tray_menu(app_handle, None);
+    utils::update_tray_menu(app_handle);
 
     // Apply show_tray_icon setting
     let settings = settings::get_settings(app_handle);
@@ -632,9 +671,30 @@ fn initialize_core_logic(app_handle: &AppHandle) {
 
     // Refresh tray menu when model state changes
     let app_handle_for_listener = app_handle.clone();
-    app_handle.listen("model-state-changed", move |_| {
-        tray::update_tray_menu(&app_handle_for_listener, None);
+    app_handle.listen("model-state-changed", move |event| {
+        tray::update_tray_menu(&app_handle_for_listener);
+        // [GRAIN] Forward model loading transitions to the native Slint overlay.
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(event.payload()) {
+            match val.get("event_type").and_then(|v| v.as_str()) {
+                Some("loading_started") => grain_slint_overlay::set_model_loading(true),
+                Some("loading_completed" | "loading_failed") => {
+                    grain_slint_overlay::set_model_loading(false);
+                }
+                _ => {}
+            }
+        }
     });
+    // [GRAIN] Stream text and working phase reach the native Slint overlay
+    // through grain_overlay's presentation (AsrStreamText / show_processing),
+    // which already checks the session; no stream-event listener is needed.
+    // A download or delete can change what the language submenu offers (the
+    // language detector arriving makes Auto usable).
+    for event in ["model-download-complete", "model-deleted"] {
+        let app_handle_for_listener = app_handle.clone();
+        app_handle.listen(event, move |_| {
+            tray::update_tray_menu(&app_handle_for_listener);
+        });
+    }
 
     // Apply the autostart preference (SMAppService login item on macOS 13+,
     // tauri-plugin-autostart elsewhere)
@@ -644,9 +704,11 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     // Shared recording overlay is created once during main-thread setup.
 }
 
+/// [GRAIN] Async: the main window may need building, and building a window
+/// inside a sync command deadlocks on Windows.
 #[tauri::command]
 #[specta::specta]
-fn show_main_window_command(app: AppHandle) -> Result<(), String> {
+async fn show_main_window_command(app: AppHandle) -> Result<(), String> {
     show_main_window(&app);
     Ok(())
 }
@@ -1059,6 +1121,14 @@ pub fn run(cli_args: CliArgs) {
             } else if args.iter().any(|a| a == "--cancel") {
                 crate::utils::cancel_current_operation(app);
             } else {
+                // A second process was launched without remote-control flags
+                // (e.g. the binary run from a shell). On macOS, relaunching the
+                // bundle from Spotlight/Finder/Dock does not start a process —
+                // it arrives as RunEvent::Reopen below — but treat this the
+                // same way: raise the window and recreate a possibly vanished
+                // tray icon (#1948).
+                #[cfg(target_os = "macos")]
+                tray::recreate_tray_icon(app);
                 show_main_window(app);
             }
         }));
@@ -1080,6 +1150,7 @@ pub fn run(cli_args: CliArgs) {
             Some(vec![]),
         ))
         .manage(cli_args.clone())
+        .manage(notices::NoticeStore::default())
         .manage(grain_update::UpdateState::default())
         .setup(move |app| {
             specta_builder.mount_events(app);
@@ -1123,6 +1194,7 @@ pub fn run(cli_args: CliArgs) {
                     TranscriptionManager::new(&app_handle, model_manager.clone())
                         .expect("Failed to initialize transcription manager"),
                 );
+                managers::transcription::report_compute_devices(&transcription_manager);
                 app_handle.manage(model_manager);
                 app_handle.manage(transcription_manager);
 
@@ -1187,6 +1259,8 @@ pub fn run(cli_args: CliArgs) {
             // Without this the flag stays at its `false` default until debug mode
             // is toggled, so a user who already had it enabled opens the viewer to
             // an empty panel.
+            // Build the runtime first: its Trace logs would re-enter spawn() mid-init and deadlock.
+            let _ = tauri::async_runtime::handle();
             WEBVIEW_LOG_STREAMING.store(
                 settings.debug_mode
                     || (cfg!(feature = "agent-harness") && settings.extension_developer_mode),
@@ -1221,14 +1295,8 @@ pub fn run(cli_args: CliArgs) {
                 tray::set_tray_visibility(&app_handle, false);
             }
 
-            // [GRAIN] Instant open, matching upstream: build the main window
-            // now (hidden) so React has already loaded when it is first shown,
-            // instead of creating the WebView on the first tray click.
-            if app_handle.get_webview_window("main").is_none() {
-                if let Err(e) = build_main_window(&app_handle) {
-                    log::error!("Failed to create main window: {}", e);
-                }
-            }
+            // [GRAIN] No eager main window: a hidden launch keeps the WebView
+            // out of memory entirely; `show_main_window` builds it on demand.
 
             // Show main window only if not starting hidden.
             // CLI --start-hidden flag overrides the setting.
@@ -1265,10 +1333,25 @@ pub fn run(cli_args: CliArgs) {
                 let _ = commands::initialize_enigo(app_handle.clone());
             }
 
+            // Grain wasn't running, so no single-instance callback handles this
+            // flag; do it here (Handy #2557). Must stay at the end of setup():
+            // recording starts immediately and needs the managers, tray and
+            // overlay. `--cancel` stays a no-op on a cold start.
+            if cli_args.toggle_transcription {
+                signal_handle::send_transcription_input(&app_handle, "transcribe", "CLI");
+            } else if cli_args.toggle_post_process {
+                signal_handle::send_transcription_input(
+                    &app_handle,
+                    "transcribe_with_post_process",
+                    "CLI",
+                );
+            }
+
             Ok(())
         })
         .on_window_event(|window, event| match event {
-            tauri::WindowEvent::CloseRequested { api, .. } => {
+            // [GRAIN] No `api`: the main window is destroyed, never kept hidden.
+            tauri::WindowEvent::CloseRequested { .. } => {
                 // [GRAIN] The Agent notch owns its transient shortcuts while
                 // recording, working or showing a reply.
                 if window.label() == agent::PANEL_LABEL {
@@ -1276,15 +1359,11 @@ pub fn run(cli_args: CliArgs) {
                     return;
                 }
 
-                // [GRAIN] Match upstream: closing the MAIN window hides it so the
-                // next open is instant (no WebView rebuild / React reload). Other
-                // Grain windows still close-to-destroy. With --no-tray, closing
-                // is meant to quit, so that close goes through.
-                if window.label() == "main" && !window.app_handle().state::<CliArgs>().no_tray
-                {
-                    api.prevent_close();
-                    let _ = window.hide();
-                }
+                // [GRAIN] Unlike upstream, closing the MAIN window destroys it
+                // instead of hiding it, so the settings WebView (and, once no
+                // other window uses one, the whole WebView2 runtime) leaves
+                // memory. Reopening rebuilds it. The tray keeps the process
+                // alive (ExitRequested in `run`); --no-tray closes to quit.
                 #[cfg(target_os = "macos")]
                 if window.label() == "main" {
                     let settings = get_settings(&window.app_handle());
@@ -1304,8 +1383,8 @@ pub fn run(cli_args: CliArgs) {
             }
             tauri::WindowEvent::ThemeChanged(theme) => {
                 log::info!("Theme changed to: {:?}", theme);
-                // Update tray icon to match new theme, maintaining idle state
-                utils::change_tray_icon(&window.app_handle(), utils::TrayIconState::Idle);
+                // Re-apply the current tray state with the new theme's icon set
+                utils::refresh_tray_icon(window.app_handle());
                 // [GRAIN] The tray is not the only surface that follows the OS.
                 // Re-resolve and tell the pill, capsule, and every host webview
                 // at once — a no-op in effect unless the user
@@ -1338,13 +1417,22 @@ pub fn run(cli_args: CliArgs) {
     app.run(move |app, event| {
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen { .. } = &event {
+            // Fired when the already-running bundle is launched again from
+            // Spotlight/Finder or the Dock icon is clicked. If the settings
+            // window is hidden, the user is likely looking for a tray icon
+            // that vanished (#1948): recreate it. When the window is
+            // already visible this is just a focus request and the tray is
+            // left alone.
+            let window_visible = app
+                .get_webview_window("main")
+                .and_then(|w| w.is_visible().ok())
+                .unwrap_or(false);
+            if !window_visible {
+                tray::recreate_tray_icon(app);
+            }
             show_main_window(app);
         }
-        if let tauri::RunEvent::Exit = &event {
-            // [GRAIN] Close Grain Pilot's browser link.
-            grain_pilot::stop_at_exit();
-        }
-        // [GRAIN] Closing the settings window only hides it. Keep the
+        // [GRAIN] Closing the settings window destroys it. Keep the
         // process alive in the tray so dictation/rolling/pill keep working —
         // unless launched with --no-tray, where closing is meant to quit. The
         // tray "Quit" uses app.exit(0) alongside setting INTENTIONAL_QUIT, which bypasses this prevention.
@@ -1358,6 +1446,11 @@ pub fn run(cli_args: CliArgs) {
             ) {
                 api.prevent_exit();
             }
+        }
+        if matches!(event, tauri::RunEvent::Exit) {
+            grain_slint_overlay::shutdown();
+            // [GRAIN] End any warm local MCP server processes with the app.
+            grain_mcp::local::stop_at_exit();
         }
     });
 }
@@ -1400,6 +1493,8 @@ fn command_bindings() -> Builder<tauri::Wry> {
             shortcut::change_debug_mode_setting,
             shortcut::change_word_correction_threshold_setting,
             shortcut::change_extra_recording_buffer_setting,
+            shortcut::change_language_detection_setting,
+            shortcut::change_language_detection_window_setting,
             shortcut::change_paste_delay_ms_setting,
             shortcut::change_paste_delay_after_ms_setting,
             shortcut::change_reliable_paste_setting,
@@ -1445,7 +1540,6 @@ fn command_bindings() -> Builder<tauri::Wry> {
             grain_commands::change_agent_polished_ui_setting, // [GRAIN]
             grain_commands::agent_chat_size, // [GRAIN] resizable chat
             grain_commands::set_agent_chat_size, // [GRAIN]
-            grain_pilot::change_pilot_enabled_setting, // [GRAIN] Grain Pilot on/off
             grain_commands::change_meet_auto_summary_setting, // [GRAIN]
             grain_commands::change_meet_auto_title_setting,   // [GRAIN]
             grain_commands::change_meet_auto_transcribe_setting, // [GRAIN]
@@ -1478,6 +1572,8 @@ fn command_bindings() -> Builder<tauri::Wry> {
             grain_mcp::composio::composio_set_enabled,
             grain_mcp::connections::mcp_connections_list,
             grain_mcp::connections::mcp_connection_import,
+            grain_mcp::connections::mcp_connection_import_bundle,
+            grain_mcp::connections::mcp_connection_test,
             grain_mcp::connections::mcp_connection_replace,
             grain_mcp::connections::mcp_connection_remove,
             grain_mcp::connections::mcp_connection_set_enabled,
@@ -1519,6 +1615,7 @@ fn command_bindings() -> Builder<tauri::Wry> {
             agent::agent_confirm_action,
             agent::agent_notch_status,
             agent::agent_cancel_notch,
+            agent::agent_dismiss_notch,
             agent::agent_stop, // [GRAIN] Stop button in the expanded notch
             agent::agent_notch_shape,
             grain_agent_history::agent_history,
@@ -1551,6 +1648,8 @@ fn command_bindings() -> Builder<tauri::Wry> {
             commands::models::get_available_models,
             commands::models::get_model_info,
             commands::models::download_model,
+            commands::models::download_language_detector,
+            commands::models::is_language_detector_downloaded,
             commands::models::delete_model,
             commands::models::cancel_download,
             commands::models::set_active_model,
@@ -1577,8 +1676,10 @@ fn command_bindings() -> Builder<tauri::Wry> {
             commands::audio::is_recording,
             commands::audio::get_microphone_channels,
             commands::audio::set_selected_channel,
+            commands::audio::change_airpods_mode_setting,
             commands::transcription::set_model_unload_timeout,
             commands::transcription::get_model_load_status,
+            commands::transcription::get_language_status,
             commands::transcription::unload_model_manually,
             commands::history::get_history_entries,
             commands::history::toggle_history_entry_saved,
@@ -1628,6 +1729,8 @@ fn command_bindings() -> Builder<tauri::Wry> {
             // Typed live-caption events used by the recording WebView.
             managers::transcription::StreamPhaseEvent,
             managers::transcription::StreamTextEvent,
+            actions::TranscriptionCompleteEvent,
+            notices::NoticesChanged,
             // [GRAIN] The webview event surface, typed. Registration alone is
             // what puts these in bindings.ts; the emit sites are untouched (and
             // most are inside handy/, which must stay byte-identical). See

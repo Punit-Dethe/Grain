@@ -51,7 +51,7 @@ jobs:
       # macOS test packages use ad hoc signing so the build can be tested
       # even while the Developer ID certificate is unavailable.
       sign-binaries: ${{ !contains(matrix.platform, 'macos') }}
-      asset-prefix: "handy-test"
+      asset-prefix: "grain-test"
       upload-artifacts: true
       is-debug-build: ${{ contains(matrix.args, '--debug') }}
     secrets: inherit
@@ -94,7 +94,7 @@ jobs:
       target: x86_64-pc-windows-msvc
       build-args: "--bundles nsis"
       is-debug-build: false
-      asset-prefix: handy-test
+      asset-prefix: grain-test
       upload-artifacts: true
       sign-binaries: true
     secrets: inherit

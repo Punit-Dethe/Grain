@@ -30,4 +30,4 @@ Local adaptations:
 - Catalogue translations come from Handy; product instructions name Grain
   while benchmark provenance continues to identify Handy's measurements.
 
-See `Upstream/DICTATION-CONVERGENCE-2026-11-06.md` for backend scope and checks.
+See `.tether/notes/DICTATION-CONVERGENCE.md` for backend scope and checks.

@@ -25,7 +25,10 @@ struct Field(Vec<i32>);
 #[cfg(windows)]
 impl Field {
     fn open() -> Option<(Self, String)> {
-        let (id, text) = crate::context_detect::dictionary_field()?;
+        let Some((id, text)) = crate::context_detect::dictionary_field() else {
+            log::debug!("[GRAIN] dictionary watch skipped: focused control does not expose readable UIA text");
+            return None;
+        };
         Some((Self(id), text))
     }
 

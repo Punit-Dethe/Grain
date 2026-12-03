@@ -83,23 +83,18 @@ production-keys/
 # Reference projects
 Refrence/
 
-# Python bytecode from the Upstream/ tooling
+# Python bytecode (scripts/)
 __pycache__/
 *.pyc
 
-# Upstream tracker build products. Rebuilt on every sync from upstream's commit
-# list, our git ancestry, and Upstream/verdicts.json — the only file a human
-# owns. Committing them put a bot commit in main every 2 hours. See
-# Upstream/UPSTREAM.md.
-Upstream/data.json
-Upstream/merge-report.md
-
-# Local planning documents
-docs/
-# Public release notes are versioned and read by the Windows release workflow.
-!docs/
-docs/*
-!docs/releases/
+# Keep local drafts out of Git. Maintained references and CI release notes are versioned.
+/docs/*
+!/docs/ARCHITECTURE.md
+!/docs/BUILD.md
+!/docs/TRANSCRIBE-CPP-FORK.md
+!/docs/images/
+!/docs/releases/
+!/docs/troubleshooting/
 
 # Persistent Agent harness definitions are versioned; builds/runs are disposable.
 /tests/agent-harness/.build/
@@ -114,4 +109,7 @@ __pycache__/
 
 # Website repository (separate git repo)
 website/
+
+# Standalone Grain Pilot MCP repository (separate git repo)
+/grain-pilot/
 

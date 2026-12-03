@@ -1,5 +1,5 @@
 # Build the real debug acceptance host with separate embedded frontend assets.
-# Ordinary handy.exe and ordinary dist/ are not replaced by this build command.
+# Ordinary grain.exe and ordinary dist/ are not replaced by this build command.
 param()
 $ErrorActionPreference = 'Stop'
 $taskRepo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path

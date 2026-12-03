@@ -26,11 +26,13 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::{Path, PathBuf};
+#[cfg(not(feature = "agent-harness"))]
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::UpdaterExt;
 use tauri_specta::Event;
 
+#[cfg(not(feature = "agent-harness"))]
 const AUTOMATIC_CHECK_DELAY: Duration = Duration::from_secs(4);
 const SHOW_AFTER_UPDATE_MARKER: &str = ".show-after-update";
 
@@ -148,6 +150,7 @@ pub(crate) fn take_show_after_update(app: &AppHandle) -> bool {
 
 /// Perform exactly one delayed automatic check in the backend. The task and its
 /// `AppHandle` are both released as soon as the launch check completes.
+#[cfg(not(feature = "agent-harness"))]
 pub(crate) fn spawn_automatic_check(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(AUTOMATIC_CHECK_DELAY).await;

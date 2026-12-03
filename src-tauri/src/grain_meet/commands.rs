@@ -426,6 +426,35 @@ pub async fn meet_set_source_muted(
     Ok(())
 }
 
+/// Prefer the multilingual Parakeet v3, then v2, then the reviewed Fluid model.
+fn recall_model_priority(model_id: &str) -> Option<u8> {
+    crate::tdt_flow::validate_model(model_id, false).ok()?;
+    let (repository, _) = model_id.rsplit_once('/')?;
+    match repository {
+        "handy-computer/parakeet-tdt-0.6b-v3-gguf" => Some(0),
+        "handy-computer/parakeet-tdt-0.6b-v2-gguf" => Some(1),
+        crate::grain_models::FLUID_SPEECH_PRO_REPO => Some(2),
+        _ => None,
+    }
+}
+
+fn recall_model_path(model_manager: &ModelManager) -> Result<PathBuf, String> {
+    let mut candidates: Vec<_> = model_manager
+        .get_available_models()
+        .into_iter()
+        .filter(|model| model.is_downloaded && !model.is_downloading)
+        .filter_map(|model| recall_model_priority(&model.id).map(|priority| (priority, model)))
+        .collect();
+    // Within each family, prefer the smallest installed artifact.
+    candidates.sort_unstable_by(|(priority_a, a), (priority_b, b)| {
+        (priority_a, a.size_mb, &a.id).cmp(&(priority_b, b.size_mb, &b.id))
+    });
+    candidates
+        .into_iter()
+        .find_map(|(_, model)| model_manager.get_model_path(&model.id).ok())
+        .ok_or_else(|| "Download a Parakeet TDT 0.6B v3 or v2 model to transcribe meetings".into())
+}
+
 /// Start processing a recorded meeting in the background.
 #[tauri::command]
 #[specta::specta]
@@ -440,20 +469,7 @@ pub fn meet_process(app: AppHandle, session_id: String) -> Result<(), String> {
         return Err("Download the speaker model first".into());
     }
     let diarizer = diarizer_dir.join(DIARIZER.name);
-    let model_id = crate::settings::get_settings(&app).selected_model;
-    crate::tdt_flow::validate_model(&model_id, false).map_err(|_| {
-        "Meeting transcription needs a Parakeet TDT 0.6B v2 or v3 model selected".to_string()
-    })?;
-    let model_manager = app.state::<Arc<ModelManager>>();
-    if !model_manager
-        .get_model_info(&model_id)
-        .is_some_and(|info| info.is_downloaded)
-    {
-        return Err("Download the selected transcription model first".into());
-    }
-    let asr = model_manager
-        .get_model_path(&model_id)
-        .map_err(|e| e.to_string())?;
+    let asr = recall_model_path(&app.state::<Arc<ModelManager>>())?;
     let attempt_id = NEXT_ATTEMPT.fetch_add(1, Ordering::AcqRel);
     let cancelled = Arc::new(AtomicBool::new(false));
     {
@@ -645,6 +661,25 @@ pub async fn meet_playback_audio(app: AppHandle, session_id: String) -> Result<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recall_model_priority_uses_only_reviewed_artifacts() {
+        let priority = |version: &str, quant: &str| {
+            recall_model_priority(&format!(
+                "handy-computer/parakeet-tdt-0.6b-{version}-gguf/parakeet-tdt-0.6b-{version}-{quant}.gguf"
+            ))
+        };
+        assert_eq!(priority("v3", "Q4_K_M"), Some(0));
+        assert_eq!(priority("v2", "Q8_0"), Some(1));
+        assert_eq!(priority("v3", "Q2_K"), None);
+        assert_eq!(priority("v1", "Q8_0"), None);
+        assert_eq!(
+            recall_model_priority(
+                "Straylight-dev/fluid-speech-pro-gguf/fluid-speech-pro-Q8_0.gguf"
+            ),
+            Some(2)
+        );
+    }
 
     #[test]
     fn diarizer_is_pinned() {

@@ -478,6 +478,23 @@ fn resolve(app: &AppHandle, id: u32, decision: CopyDecision) -> Result<(), Strin
     result
 }
 
+/// [GRAIN] Native Slint overlay resolution path (bypassing WebView window label check).
+pub(crate) fn resolve_clipboard_offer_from_native(
+    app: &AppHandle,
+    id: u32,
+    copy: bool,
+) -> Result<(), String> {
+    resolve(
+        app,
+        id,
+        if copy {
+            CopyDecision::Copy
+        } else {
+            CopyDecision::Discard
+        },
+    )
+}
+
 #[tauri::command]
 #[specta::specta]
 pub fn resolve_clipboard_offer(

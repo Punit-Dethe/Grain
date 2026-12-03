@@ -52,10 +52,11 @@ fn openable(raw: &str) -> Result<String, &'static str> {
 }
 
 /// Open a link from an Agent reply: a Grain meeting link in Grain, a web link
-/// in the default browser.
+/// in the default browser. Async: a meeting link may build the main window,
+/// and building a window inside a sync command deadlocks on Windows.
 #[tauri::command]
 #[specta::specta]
-pub fn agent_open_link(app: AppHandle, url: String) -> Result<(), String> {
+pub async fn agent_open_link(app: AppHandle, url: String) -> Result<(), String> {
     if let Some(id) = meeting_link(&url) {
         crate::grain_app_route::open(&app, format!("/meet/{id}"));
         return Ok(());

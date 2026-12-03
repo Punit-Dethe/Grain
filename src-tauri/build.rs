@@ -3,6 +3,7 @@ fn main() {
     build_apple_intelligence_bridge();
 
     generate_tray_translations();
+    generate_overlay_translations(); // [GRAIN] native Slint dictation overlay strings
 
     // Linux ships transcribe-cpp as a shared libtranscribe + loadable ggml
     // backend modules (the `dynamic-backends` posture in Cargo.toml). Bake an
@@ -70,18 +71,18 @@ fn link_clang_rt_osx() {
 /// Stage the MSVC runtime DLLs into `transcribe-libs/` for app-local deployment.
 ///
 /// Handy's native stack links the VC++ runtime dynamically (/MD). Shipping the
-/// DLLs beside `handy.exe` covers machines with no redistributable installed and
+/// DLLs beside `grain.exe` covers machines with no redistributable installed and
 /// machines whose system redist is older than the CI toolset (issue #1527).
 ///
-/// Driven by `HANDY_VC_REDIST_DIRS`, set by CI to the redist dirs from the same
+/// Driven by `GRAIN_VC_REDIST_DIRS`, set by CI to the redist dirs from the same
 /// Visual Studio install that compiled the native code. Copies only the runtime
 /// DLL families Handy imports and no-ops when the env var is unset.
 fn stage_vc_runtime_dlls() {
     use std::path::PathBuf;
 
-    println!("cargo:rerun-if-env-changed=HANDY_VC_REDIST_DIRS");
+    println!("cargo:rerun-if-env-changed=GRAIN_VC_REDIST_DIRS");
 
-    let Some(redist_dirs) = std::env::var_os("HANDY_VC_REDIST_DIRS") else {
+    let Some(redist_dirs) = std::env::var_os("GRAIN_VC_REDIST_DIRS") else {
         return;
     };
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
@@ -94,7 +95,7 @@ fn stage_vc_runtime_dlls() {
     let mut copied: Vec<String> = Vec::new();
     for dir in std::env::split_paths(&redist_dirs) {
         for entry in std::fs::read_dir(&dir)
-            .unwrap_or_else(|e| panic!("HANDY_VC_REDIST_DIRS: read {}: {e}", dir.display()))
+            .unwrap_or_else(|e| panic!("GRAIN_VC_REDIST_DIRS: read {}: {e}", dir.display()))
             .flatten()
         {
             let src = entry.path();
@@ -120,16 +121,12 @@ fn stage_vc_runtime_dlls() {
     for required in ["msvcp140.dll", "vcruntime140.dll"] {
         if !copied.iter().any(|n| n == required) {
             panic!(
-                "HANDY_VC_REDIST_DIRS is set but {required} was not found in it; \
+                "GRAIN_VC_REDIST_DIRS is set but {required} was not found in it; \
                  the app-local VC++ runtime would be incomplete and Handy would \
                  crash on machines without a current redist (issue #1527)"
             );
         }
     }
-    println!(
-        "cargo:warning=Staged {} VC++ runtime DLL(s) for app-local deployment",
-        copied.len()
-    );
 }
 
 /// Stage transcribe-cpp's shared runtime libraries into `transcribe-libs/` so the
@@ -145,7 +142,7 @@ fn stage_vc_runtime_dlls() {
 /// this is a no-op there. `RUNTIME_DIR` (core libs) and `MODULE_DIR` (dlopen'd
 /// ggml modules) may be the same dir — the `BTreeSet` below dedups them.
 ///
-/// Where the staged dir lands: Windows bundles it beside `handy.exe` (DLLs resolve
+/// Where the staged dir lands: Windows bundles it beside `grain.exe` (DLLs resolve
 /// from the exe dir); Linux deb/rpm map it into the app-private `/usr/lib/Grain`
 /// and the AppImage into `usr/lib`, both on the binary's rpath.
 fn stage_transcribe_runtime_libs() {
@@ -230,20 +227,17 @@ fn stage_transcribe_runtime_libs() {
         }
     }
 
-    let mut copied = 0usize;
-    for &(name, src, _) in best.values() {
-        std::fs::copy(src, dest.join(name))
-            .unwrap_or_else(|e| panic!("copy {}: {e}", src.display()));
-        copied += 1;
-    }
-    if copied == 0 {
+    if best.is_empty() {
         panic!(
             "no transcribe-cpp runtime libraries found under {dirs:?}; a shared / \
              dynamic-backends build must ship them or the app registers zero \
              compute devices"
         );
     }
-    println!("cargo:warning=Staged {copied} transcribe-cpp runtime library file(s)");
+    for &(name, src, _) in best.values() {
+        std::fs::copy(src, dest.join(name))
+            .unwrap_or_else(|e| panic!("copy {}: {e}", src.display()));
+    }
 }
 
 /// Split a versioned ELF shared-library name into (stem, version depth):
@@ -266,7 +260,8 @@ fn split_versioned_so(name: &str) -> Option<(&str, usize)> {
 /// Generate tray menu translations from frontend locale files.
 ///
 /// Source of truth: src/i18n/locales/*/translation.json
-/// The English "tray" section defines the struct fields.
+/// The English "tray" section defines the struct fields, plus every
+/// `errors.*Title` for notice titles.
 fn generate_tray_translations() {
     use std::collections::BTreeMap;
     use std::fs;
@@ -294,7 +289,16 @@ fn generate_tray_translations() {
         let content = fs::read_to_string(&json_path).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&content).unwrap();
 
-        if let Some(tray) = parsed.get("tray").cloned() {
+        if let Some(mut tray) = parsed.get("tray").cloned() {
+            let titles = parsed
+                .get("errors")
+                .and_then(|errors| errors.as_object())
+                .into_iter()
+                .flatten()
+                .filter(|(key, _)| key.ends_with("Title"));
+            for (key, title) in titles {
+                tray[key] = title.clone();
+            }
             translations.insert(lang, tray);
         }
     }
@@ -339,12 +343,57 @@ fn generate_tray_translations() {
     out.push_str("    m\n});\n");
 
     fs::write(Path::new(&out_dir).join("tray_translations.rs"), out).unwrap();
+}
 
-    println!(
-        "cargo:warning=Generated tray translations: {} languages, {} fields",
-        translations.len(),
-        fields.len()
+/// [GRAIN] Generate the native Slint dictation overlay's strings from the
+/// English `translation.json` (Grain is English-only, so one table, no locale
+/// matching or RTL).
+fn generate_overlay_translations() {
+    use std::fs;
+    use std::path::Path;
+
+    let out_dir = std::env::var("OUT_DIR").unwrap();
+    let json_path = Path::new("../src/app/i18n/locales/en/translation.json");
+    println!("cargo:rerun-if-changed={}", json_path.display());
+
+    const KEYS: [(&str, &str, &str); 12] = [
+        ("transcribing", "overlay", "transcribing"),
+        ("processing", "overlay", "processing"),
+        ("loading_model", "handySync", "loadingModel"),
+        ("clipboard_title", "clipboardOffer", "title"),
+        ("clipboard_accept", "clipboardOffer", "accept"),
+        ("clipboard_decline", "clipboardOffer", "decline"),
+        ("clipboard_error", "clipboardOffer", "error"),
+        ("dictionary_title", "dictionarySuggestion", "title"),
+        ("dictionary_accept", "dictionarySuggestion", "accept"),
+        ("dictionary_dismiss", "dictionarySuggestion", "dismiss"),
+        ("dictionary_error", "dictionarySuggestion", "error"),
+        ("agent_listening", "agent", "notchListening"),
+    ];
+
+    let content = fs::read_to_string(json_path).expect("read English translation.json");
+    let parsed: serde_json::Value =
+        serde_json::from_str(&content).expect("parse English translation.json");
+
+    let mut out = String::from(
+        "// Auto-generated from src/app/i18n/locales/en/translation.json - do not edit\n\n\
+         pub fn overlay_strings() -> grain_overlay::protocol::OverlayStrings {\n\
+         \x20   grain_overlay::protocol::OverlayStrings {\n",
     );
+    for (field, section, key) in KEYS {
+        let val = parsed
+            .get(section)
+            .and_then(|s| s.get(key))
+            .and_then(|v| v.as_str())
+            .unwrap_or_else(|| panic!("missing English overlay string {section}.{key}"));
+        out.push_str(&format!(
+            "        {field}: \"{}\".into(),\n",
+            escape_string(val)
+        ));
+    }
+    out.push_str("        rtl: false,\n    }\n}\n");
+
+    fs::write(Path::new(&out_dir).join("overlay_translations.rs"), out).unwrap();
 }
 
 fn camel_to_snake(s: &str) -> String {
@@ -430,16 +479,12 @@ fn build_apple_intelligence_bridge() {
     let has_foundation_models = framework_path.exists() && !force_stub && !command_line_tools_only;
 
     let source_file = if has_foundation_models {
-        println!("cargo:warning=Building with Apple Intelligence support.");
         REAL_SWIFT_FILE
     } else {
         // The SDK genuinely lacking FoundationModels is only one reason we build
-        // stubs — CLT-only detection and HANDY_FORCE_AI_STUB (each warned about
-        // above) also land here, and for those the framework does exist. Only
-        // claim it's "not found" when that's actually true.
-        if framework_path.exists() {
-            println!("cargo:warning=Building Apple Intelligence with stubs.");
-        } else {
+        // stubs. CLT-only builds report their own diagnostic, and an explicit
+        // HANDY_FORCE_AI_STUB opt-out needs no warning.
+        if !framework_path.exists() && !force_stub && !command_line_tools_only {
             println!("cargo:warning=Apple Intelligence SDK not found. Building with stubs.");
         }
         STUB_SWIFT_FILE

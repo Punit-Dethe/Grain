@@ -1,11 +1,12 @@
 [package]
-name = "handy"
-version = "0.0.14"
+# [GRAIN] Grain's own package name, version and description.
+name = "grain"
+version = "0.0.17"
 description = "Grain"
 authors = ["cjpais"]
 edition = "2021"
 license = "MIT"
-default-run = "handy"
+default-run = "grain" # [GRAIN] Grain's binary name.
 
 [features]
 agent-harness = []
@@ -44,7 +45,7 @@ opt-level = 3
 # The `_lib` suffix may seem redundant but it is necessary
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
-name = "handy_app_lib"
+name = "grain_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 # [[bin]]
@@ -58,6 +59,7 @@ serde = { version = "1", features = ["derive"] }
 
 [dependencies]
 grain-core = { path = "../crates/grain-core" } # [GRAIN] headless core: owned settings + event bus
+grain-overlay = { path = "../crates/grain-overlay", default-features = false } # [GRAIN] Slint dictation overlay IPC protocol + waveform math (no Slint linked in host)
 grain-recall = { path = "../crates/grain-recall", features = ["specta"] } # [GRAIN] Recall meeting read model, shared with the MCP sidecar
 grain-sdk = { path = "../crates/grain-sdk" } # [GRAIN] the wire contract: events, actions, WS auth handshake
 grain-tdt = { path = "../crates/grain-tdt" } # [GRAIN] Bounded stateful Parakeet TDT geometry
@@ -87,23 +89,30 @@ anyhow = "1.0.95"
 hound = "3.5.1"
 log = "0.4.25"
 env_filter = "0.1.0"
-tokio = { version = "1.43.0", features = ["net", "io-util", "sync", "time"] }
+tokio = { version = "1.43.0", features = ["net", "io-util", "sync", "time", "process"] }
 enigo = "0.6.1"
 rodio = { version = "0.23.0", default-features = false, features = ["playback", "wav", "flac", "mp3", "vorbis"] }
 # Decodes files for transcription. rodio's version, plus the M4A/MP4 (AAC,
 # ALAC) and AIFF support rodio leaves out.
 symphonia = { version = "0.5.5", features = ["aac", "alac", "isomp4", "mp3", "aiff"] }
+# Opus (most .ogg/.opus/.webm voice notes), which symphonia can't decode.
+# Builds libopus from source with cmake. 0.2 is the last for symphonia 0.5;
+# 0.2.3 and older drop 120 ms stereo packets (too small a buffer).
+symphonia-adapter-libopus = "0.2.9"
 # Resamples a decoded file to 16 kHz; the version handy-recorder already uses.
 rubato = "5"
-handy-recorder = "0.1"
+handy-recorder = "0.1.1"
 earshot = "1.2.2"
 libc = "0.2"
 # [GRAIN] retain streaming LLM responses and upstream #1548 compression.
 reqwest = { version = "0.12", features = ["json", "stream", "gzip", "brotli", "deflate"] }
-# [GRAIN] Development-only remote MCP client. v3 is the first official Rust SDK
-# for the stateless 2026-07-28 lifecycle. Keep features client-only: no stdio,
-# child-process, server, or Dynamic UI surface is linked.
-rmcp = { version = "=3.5.0", default-features = false, features = ["client", "auth", "reqwest", "transport-streamable-http-client-reqwest"] }
+# [GRAIN] MCP client: remote HTTPS, loopback HTTP and local stdio commands. v3 is
+# the first official Rust SDK for the stateless 2026-07-28 lifecycle. Client
+# only: no server or Dynamic UI surface is linked.
+rmcp = { version = "=3.5.0", default-features = false, features = ["client", "auth", "reqwest", "transport-streamable-http-client-reqwest", "transport-child-process"] }
+# [GRAIN] Local MCP servers: kill the whole process tree with its owner.
+# Already pulled in by rmcp's child-process transport.
+process-wrap = { version = "10", features = ["tokio1"] }
 # [GRAIN] Standard native OAuth primitives; already locked through rmcp.
 # Use the bounded host HTTP adapter, no additional default HTTP client features.
 oauth2 = { version = "=5.0.0", default-features = false }
@@ -153,12 +162,12 @@ xn = { version = "=0.2.15", default-features = false }
 # transcribe-rs (ONNX) was removed entirely: every legacy ONNX family ships as
 # GGUF in the bundled catalog, so keeping the ONNX runtime linked was dead
 # weight. Per-platform backend features in the target tables.
-transcribe-cpp = { version = "=0.4.0", default-features = false, features = ["serde"] }
+transcribe-cpp = { version = "=0.4.2", default-features = false, features = ["serde"] }
 # [GRAIN] GGUF model downloads for transcribe-cpp (Handy's cancellable fork).
 hf-hub = { git = "https://github.com/cjpais/hf-hub", branch = "cancellable-downloads", features = [
   "tokio",
 ] }
-handy-keys = "0.3.4"
+handy-keys = "0.3.5"
 ferrous-opencc = "0.2.3"
 clap = { version = "4", features = ["derive"] }
 # [GRAIN] `serde_json`: tool schemas and structured results cross command bindings
@@ -180,6 +189,7 @@ tauri-plugin-updater = "2.10.0"
 webview2-com = "0.38"
 windows = { version = "0.61.3", features = [
   "Win32_Media_Audio_Endpoints",
+  "Win32_Security",
   "Win32_System_Com_StructuredStorage",
   "Win32_System_DataExchange",
   "Win32_System_LibraryLoader",
@@ -209,9 +219,6 @@ windows = { version = "0.61.3", features = [
   "Win32_UI_Shell_Common",
   # GetApplicationUserModelId â€” tells a packaged app from a classic Win32 one.
   "Win32_Storage_Packaging_Appx",
-  # [GRAIN] Grain Pilot browser link: check the pipe client is the browser host.
-  "Win32_System_Pipes",
-  "Win32_Security",
 ] }
 winreg = "0.55"
 
@@ -219,18 +226,27 @@ winreg = "0.55"
 # x86_64 ships the Vulkan GPU backend + the dynamic-backends posture (loadable
 # per-ISA CPU modules); ARM64 stays on the base static CPU-only build.
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
-transcribe-cpp = { version = "=0.4.0", default-features = false, features = [
+transcribe-cpp = { version = "=0.4.2", default-features = false, features = [
   "dynamic-backends",
   "vulkan",
 ] }
 
+# [GRAIN] transcribe-cpp stays at the paired fork's exact version (see [patch]).
+[target.'cfg(all(windows, target_arch = "aarch64"))'.dependencies]
+transcribe-cpp = { version = "=0.4.2", default-features = false }
+# libopus's ARM runtime CPU probe (celt/arm/armcpu.c) sees clang-cl's _MSC_VER
+# and calls MSVC's __emit, which clang lacks; presuming NEON instead trips a
+# libopus CMake bug (celt_inner_prod_neon left undeclared). Build plain C:
+# decoding Opus files is cheap.
+opusic-sys = { version = "0.7", features = ["no-simd"] }
+
 # [GRAIN] Keep the paired native fork; mirror Handy #2340's per-arch posture.
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
-transcribe-cpp = { version = "=0.4.0", default-features = false, features = ["metal"] }
+transcribe-cpp = { version = "=0.4.2", default-features = false, features = ["metal"] }
 
 # Intel/AMD Metal shader initialization can hang model loading. Use static CPU.
 [target.'cfg(all(target_os = "macos", target_arch = "x86_64"))'.dependencies]
-transcribe-cpp = { version = "=0.4.0", default-features = false }
+transcribe-cpp = { version = "=0.4.2", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", branch = "v2.1" }
@@ -243,12 +259,16 @@ objc2-service-management = "0.3.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 atspi = { version = "0.30", default-features = false, features = ["connection", "proxies", "tokio", "zbus"] }
+# PRIMARY selection access for Shift+Insert paste (already in the tree via the clipboard plugin).
+arboard = { version = "3.6.1", default-features = false }
 gtk-layer-shell = { version = "0.8", features = ["v0_6"] }
+# Renderer policy in src/webkit_renderer.rs compares the linked WebKitGTK
+# version against the release that introduced damage-based compositing.
+webkit2gtk-sys = "2.0"
 gtk = "0.18"
 pulseaudio = "0.3"
-webkit2gtk-sys = "2"
 x11rb = "0.13"
-transcribe-cpp = { version = "=0.4.0", default-features = false, features = [
+transcribe-cpp = { version = "=0.4.2", default-features = false, features = [
   "dynamic-backends",
   "vulkan",
 ] }
@@ -272,8 +292,8 @@ transcribe-cpp = { version = "=0.4.0", default-features = false, features = [
 [patch.crates-io]
 # [GRAIN] Paired immutable native fork; preserve exact upstream versions/features.
 # See ../native/transcribe-fork.json and ../docs/TRANSCRIBE-CPP-FORK.md.
-transcribe-cpp = { git = "https://github.com/Punit-Dethe/transcribe.cpp.git", rev = "1d1ce5fcf9ea011dff6379d2c35ef484d73f30d4" }
-transcribe-cpp-sys = { git = "https://github.com/Punit-Dethe/transcribe.cpp.git", rev = "1d1ce5fcf9ea011dff6379d2c35ef484d73f30d4" }
+transcribe-cpp = { git = "https://github.com/Punit-Dethe/transcribe.cpp.git", rev = "a18385e39880eb19edd36c315b20868e5423131e" }
+transcribe-cpp-sys = { git = "https://github.com/Punit-Dethe/transcribe.cpp.git", rev = "a18385e39880eb19edd36c315b20868e5423131e" }
 tao = { git = "https://github.com/cjpais/tao", rev = "c3bee28c1d446d95f08c95c3b6f8d4bde052b876" }
 tao-macros = { git = "https://github.com/cjpais/tao", rev = "c3bee28c1d446d95f08c95c3b6f8d4bde052b876" }
 # [GRAIN] xn with run-time AVX2 kernel dispatch (Punit-Dethe/xn, branch

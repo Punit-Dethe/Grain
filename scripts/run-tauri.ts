@@ -23,25 +23,64 @@
  * machines that genuinely rely on the junction (deep checkout, no short target
  * dir) are untouched. A plain passthrough everywhere else.
  */
-import { readFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
 import { run } from "@tauri-apps/cli";
+
+function readCargoTargetDir(cfgPath: string): string | null {
+  try {
+    const m = readFileSync(cfgPath, "utf8").match(
+      /^\s*target-dir\s*=\s*"([^"]+)"/m,
+    );
+    if (m) return m[1];
+  } catch {
+    /* no config at this path */
+  }
+  return null;
+}
 
 /** The effective cargo target dir: `CARGO_TARGET_DIR`, else the `target-dir`
  * from the nearest `.cargo/config.toml` (src-tauri wins — that's the dir cargo
  * runs from under `tauri`). `null` when none is configured. */
 function configuredTargetDir(): string | null {
   if (process.env.CARGO_TARGET_DIR) return process.env.CARGO_TARGET_DIR;
-  for (const cfg of ["src-tauri/.cargo/config.toml", ".cargo/config.toml"]) {
-    try {
-      const m = readFileSync(cfg, "utf8").match(
-        /^\s*target-dir\s*=\s*"([^"]+)"/m,
-      );
-      if (m) return m[1];
-    } catch {
-      /* no config at this path */
-    }
+  return (
+    readCargoTargetDir("src-tauri/.cargo/config.toml") ??
+    readCargoTargetDir(".cargo/config.toml")
+  );
+}
+
+/** Build the standalone native Slint dictation overlay (`crates/grain-overlay`)
+ * and stage it beside `grain.exe` so `bun run tauri dev` / `build` always picks
+ * up the latest Slint UI regardless of split workspace target dirs. */
+function ensureSlintOverlay(isRelease: boolean) {
+  const args = ["build", "-p", "grain-overlay"];
+  if (isRelease) args.push("--release");
+  console.log(`[run-tauri] building native Slint overlay (cargo ${args.join(" ")})...`);
+  const res = spawnSync("cargo", args, { stdio: "inherit" });
+  if (res.status !== 0) {
+    throw new Error(`grain-overlay build failed with exit code ${res.status}`);
   }
-  return null;
+
+  const exeName = process.platform === "win32" ? "grain-overlay.exe" : "grain-overlay";
+  const profile = isRelease ? "release" : "debug";
+  const workspaceTarget =
+    process.env.CARGO_TARGET_DIR ?? readCargoTargetDir(".cargo/config.toml") ?? "target";
+  const built = join(workspaceTarget, profile, exeName);
+  if (!existsSync(built)) {
+    throw new Error(`grain-overlay binary not found at ${built}`);
+  }
+
+  process.env.GRAIN_OVERLAY_BIN = built;
+  const appTarget = configuredTargetDir();
+  if (appTarget && appTarget !== workspaceTarget) {
+    const destDir = join(appTarget, profile);
+    mkdirSync(destDir, { recursive: true });
+    const dest = join(destDir, exeName);
+    copyFileSync(built, dest);
+    console.log(`[run-tauri] staged ${exeName} -> ${dest}`);
+  }
 }
 
 const tauriArgs = process.argv.slice(2);
@@ -69,6 +108,12 @@ if (process.platform === "win32") {
         `transcribe-cpp-sys build junction (unset LOCALAPPDATA/TEMP for the build).`,
     );
   }
+}
+
+const subcmd = tauriArgs[0];
+// Linux keeps the WebView overlay (layer-shell), so it never runs the Slint worker.
+if ((subcmd === "dev" || subcmd === "build") && process.platform !== "linux") {
+  ensureSlintOverlay(subcmd === "build" || tauriArgs.includes("--release"));
 }
 
 run(tauriArgs, "tauri").catch((e) => {

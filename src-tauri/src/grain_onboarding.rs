@@ -150,7 +150,7 @@ pub async fn resolve_onboarding_state(
 
     let completed = get_settings(&app).onboarding_completed;
     if permissions_ok(&app).await == Some(false) {
-        if let Err(e) = crate::show_main_window_command(app.clone()) {
+        if let Err(e) = crate::show_main_window_command(app.clone()).await {
             log::warn!("failed to reveal main window for permission onboarding: {e}");
         }
         return Ok(onboarding_after_model_check(completed, true));

@@ -368,39 +368,95 @@ async function activate(locator) {
 async function closePanel() {
   const page = await findWindow("agent-panel");
   if (!page) return;
-  await activate(page.locator("button.agent-notch-close"));
-  await waitFor(
-    "Agent window destruction",
-    async () => page.isClosed() || !(await findWindow("agent-panel")),
-  );
+  const activated = new Set();
+  await waitFor("Agent window destruction", async () => {
+    if (page.isClosed() || !(await findWindow("agent-panel"))) return true;
+    for (const name of ["Close Agent", "Cancel Agent"]) {
+      if (activated.has(name)) continue;
+      const button = page.getByRole("button", { name, exact: true });
+      if ((await button.count()) !== 1) continue;
+      const clicked = await button.evaluate((element) => {
+        if (element.disabled || !element.getClientRects().length) return false;
+        element.click();
+        return true;
+      });
+      // A compact Cancel click can overlap reply reveal. If the control
+      // changes, dismiss the same window through its expanded Close button.
+      if (clicked) activated.add(name);
+      break;
+    }
+    return false;
+  });
   await waitFor(
     "Agent run release",
     async () =>
       !(await status()).agent.active && !(await status()).agent.pendingApproval,
   );
 }
-async function request(instruction = "hello", { timeoutMs = 20000 } = {}) {
+async function request(instruction, { beforeDispatch, timeoutMs = 20000 } = {}) {
   await closePanel();
-  await invoke("agent_harness_submit", { instruction });
-  const page = await panel();
-  await page
-    .locator(".agc-confirm-actions .agc-action-btn")
-    .waitFor({ state: "visible", timeout: timeoutMs });
-  assert.equal(
-    (await status()).agent.pendingApproval,
-    true,
-    "Host must own the approval before clicking it",
-  );
-  return page;
+  const start = model.journal.length;
+  let mutated = false;
+  if (beforeDispatch)
+    model.beforeNextToolCall(async () => {
+      await beforeDispatch();
+      mutated = true;
+    });
+  try {
+    await invoke("agent_harness_submit", { instruction });
+    const page = await panel();
+    const observation = await waitFor(
+      "Scripted model receives the Agent request",
+      () =>
+        model.journal.slice(start).find((entry) => entry.state === "error") ||
+        ((!beforeDispatch || mutated) && model.journal[start]),
+      { timeoutMs },
+    );
+    if (observation.state === "error")
+      throw new Error(`Scripted model rejected the request: ${observation.error}`);
+    return page;
+  } finally {
+    if (beforeDispatch) model.beforeNextToolCall(undefined);
+  }
 }
 async function scriptedReply() {
+  await invoke("agent_history_new");
   await invoke("agent_harness_submit", { instruction: "hello" });
   const page = await panel();
   await page.getByText("Harness ready", { exact: true }).waitFor();
 }
 const handlers = {
   "agent.model-reply": scriptedReply,
+  async "agent.closed-notch-view"() {
+    const release = model.holdNextCanvasReply();
+    try {
+      await invoke("agent_history_new");
+      await invoke("change_agent_dynamic_ui_setting", { enabled: true });
+      const start = model.journal.length;
+      await invoke("agent_harness_submit", { instruction: "model_wait" });
+      const original = await panel();
+      await waitFor("Held canvas request", () =>
+        model.journal.slice(start).some((entry) => entry.state === "received"),
+      );
+      const { generation } = await invoke("agent_notch_status");
+      await invoke("agent_open_summon", { generation });
+      await activate(original.getByRole("button", { name: "Close Agent" }));
+      await waitFor("Original notch closed", () => original.isClosed());
+
+      release();
+      const returned = await panel();
+      assert.notEqual(returned, original);
+      await returned
+        .locator(".gui-heading")
+        .filter({ hasText: /^Lunch options$/ })
+        .waitFor();
+      await returned.getByRole("button", { name: "Show soups" }).waitFor();
+    } finally {
+      release();
+    }
+  },
   async "agent.close-model"() {
+    await invoke("agent_history_new");
     const start = model.journal.length;
     await invoke("agent_harness_submit", { instruction: "model_wait" });
     await waitFor("Held model request", () =>
@@ -425,7 +481,7 @@ async function launchHost() {
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-address=127.0.0.1 --remote-debugging-port=${cdpPort}`,
       WEBVIEW2_USER_DATA_FOLDER: join(root, "data/webview"),
       RUST_LOG:
-        "warn,handy_app_lib=info,handy_app_lib::shortcut::handy_keys=debug",
+        "warn,grain_app_lib=info,grain_app_lib::shortcut::handy_keys=debug",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -701,17 +757,15 @@ for (const testCase of conformanceCases) {
       } else {
         const start = model.journal.length;
         const page = await request("mcp_conformance");
-        assert.equal(
-          mcpProvider.journal.filter((item) => item.method === "tools/call")
-            .length,
-          0,
-          "Official tool escaped approval",
-        );
-        await activate(page.locator(".agc-confirm-actions .agc-action-btn"));
         await waitFor(
           "Actual official tool result",
           async () => !(await status()).agent.active,
         );
+        const modelError = model.journal
+          .slice(start)
+          .find((item) => item.state === "error");
+        if (modelError)
+          throw new Error(`Scripted model rejected: ${modelError.error}`);
         assert.equal(
           model.journal
             .slice(start)
@@ -754,7 +808,6 @@ for (const testCase of conformanceCases) {
       Object.assign(observation, {
         status: "Pass",
         wireCalls: testCase.scenario === "initialize" ? 0 : 1,
-        approvalRequired: testCase.scenario !== "initialize",
         activeSessions: 0,
         actualResultVerified: testCase.scenario !== "initialize",
       });

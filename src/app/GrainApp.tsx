@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useEffect,
   useMemo,
   useRef,
@@ -14,21 +16,20 @@ import { AudioPlayerGroup } from "@/components/ui/AudioPlayer";
 import Onboarding, {
   AccessibilityOnboarding,
   ShortcutsOnboarding,
+  WelcomeOnboarding,
+  changeOnboardingStep,
 } from "@/components/onboarding";
 import { commands, events, type OnboardingStep } from "@/bindings";
 import { ThemeProvider, useTheme } from "@/contexts/ThemeContext";
 import { useSettings } from "@/hooks/useSettings";
 import { useModelStore } from "@/stores/modelStore";
-import { OnboardingLayout } from "./components/onboarding/OnboardingLayout";
 import {
   hashForRoute,
   routeFromHash,
   routeUsesCompactGlobalRail,
   type AppRoute,
 } from "./navigation";
-import { SettingsPage } from "./pages/SettingsPage";
 import { ToolsPage } from "./pages/ToolsPage";
-import { MeetPage } from "./pages/MeetPage";
 import { ExtensionsPage } from "./pages/ExtensionsPage";
 import { HistoryCard, type HistoryViewMode } from "./history/HistoryCard";
 import {
@@ -45,6 +46,17 @@ import { UpdateNotice } from "@/components/UpdateNotice";
 import { QuickPanel } from "./quick-panel/QuickPanel";
 import "@fontsource-variable/ibm-plex-sans/wght.css";
 import "./app.css";
+
+const SettingsPage = lazy(() =>
+  import("./pages/SettingsPage").then(({ SettingsPage }) => ({
+    default: SettingsPage,
+  })),
+);
+const MeetPage = lazy(() =>
+  import("./pages/MeetPage").then(({ MeetPage }) => ({
+    default: MeetPage,
+  })),
+);
 
 /** ⌘ K on macOS, Ctrl K elsewhere — matches the platform's palette convention. */
 function quickPanelShortcutLabel(): string {
@@ -562,6 +574,10 @@ function NextShell() {
     null,
   );
   const [isReturningUser, setIsReturningUser] = useState(false);
+  // Presentation only: a first run opens on a welcome page before the
+  // permission step. A returning user who lost a permission skips it.
+  const [showWelcome, setShowWelcome] = useState(false);
+  const [blockedOnPermissions, setBlockedOnPermissions] = useState(false);
   const { settings, updateSetting, refreshAudioDevices, refreshOutputDevices } =
     useSettings();
   const hasInitializedRuntime = useRef(false);
@@ -616,6 +632,11 @@ function NextShell() {
         if (!active) return;
         if (result.status === "error") throw new Error(result.error);
         setIsReturningUser(result.data.is_returning_user);
+        setBlockedOnPermissions(result.data.blocked_on_permissions);
+        setShowWelcome(
+          result.data.step === "accessibility" &&
+            !result.data.blocked_on_permissions,
+        );
         setOnboardingStep(result.data.step);
       })
       .catch((error) => {
@@ -675,23 +696,41 @@ function NextShell() {
   }, []);
 
   const handleAccessibilityComplete = async () => {
-    setOnboardingStep(
-      await commands.onboardingStepAfterPermissions(isReturningUser),
-    );
+    const next = await commands.onboardingStepAfterPermissions(isReturningUser);
+    changeOnboardingStep(() => setOnboardingStep(next));
   };
 
   if (onboardingStep === null)
     return (
-      <OnboardingLayout step={0}>
-        <div className="onboarding-loading" role="status">
+      <div className="app grain-root" data-theme={isDark ? "dark" : "light"}>
+        <WindowChrome />
+        <div className="startup-status" role="status">
           {t("onboarding.setup.loading")}
         </div>
-      </OnboardingLayout>
+      </div>
     );
+  if (onboardingStep === "accessibility" && showWelcome) {
+    return (
+      <>
+        <WelcomeOnboarding
+          onStart={() => changeOnboardingStep(() => setShowWelcome(false))}
+        />
+        <Toaster theme={isDark ? "dark" : "light"} />
+      </>
+    );
+  }
   if (onboardingStep === "accessibility") {
     return (
       <>
-        <AccessibilityOnboarding onComplete={handleAccessibilityComplete} />
+        <AccessibilityOnboarding
+          onComplete={handleAccessibilityComplete}
+          blocked={blockedOnPermissions}
+          onBack={
+            blockedOnPermissions
+              ? undefined
+              : () => changeOnboardingStep(() => setShowWelcome(true), "back")
+          }
+        />
         <Toaster theme={isDark ? "dark" : "light"} />
       </>
     );
@@ -700,8 +739,15 @@ function NextShell() {
     return (
       <>
         <Onboarding
-          onBack={() => setOnboardingStep("accessibility")}
-          onModelSelected={() => setOnboardingStep("shortcuts")}
+          onBack={() =>
+            changeOnboardingStep(
+              () => setOnboardingStep("accessibility"),
+              "back",
+            )
+          }
+          onModelSelected={() =>
+            changeOnboardingStep(() => setOnboardingStep("shortcuts"))
+          }
         />
         <Toaster theme={isDark ? "dark" : "light"} />
       </>
@@ -712,8 +758,12 @@ function NextShell() {
       <>
         <ShortcutsOnboarding
           shortcutIds={["transcribe"]}
-          onBack={() => setOnboardingStep("model")}
-          onComplete={() => setOnboardingStep("done")}
+          onBack={() =>
+            changeOnboardingStep(() => setOnboardingStep("model"), "back")
+          }
+          onComplete={() =>
+            changeOnboardingStep(() => setOnboardingStep("done"), "finish")
+          }
         />
         <Toaster theme={isDark ? "dark" : "light"} />
       </>
@@ -732,22 +782,30 @@ function NextShell() {
       <WindowChrome />
       <Sidebar route={route} onOpenQuickPanel={() => setQuickPanelOpen(true)} />
       <main className="main">
-        {route.page === "history" ? (
-          <HistorySettings variant="next" controller={history} />
-        ) : route.page === "meet" ? (
-          <MeetPage
-            meetingId={route.meeting ?? null}
-            settings={route.settings === true}
-          />
-        ) : route.page === "settings" ? (
-          <SettingsPage section={route.section} />
-        ) : route.page === "tools" ? (
-          <ToolsPage section={route.section} />
-        ) : route.page === "extensions" ? (
-          <ExtensionsPage />
-        ) : (
-          <OverviewPage history={history} />
-        )}
+        <Suspense
+          fallback={
+            <div className="startup-status" role="status">
+              {t("common.loading")}
+            </div>
+          }
+        >
+          {route.page === "history" ? (
+            <HistorySettings variant="next" controller={history} />
+          ) : route.page === "meet" ? (
+            <MeetPage
+              meetingId={route.meeting ?? null}
+              settings={route.settings === true}
+            />
+          ) : route.page === "settings" ? (
+            <SettingsPage section={route.section} />
+          ) : route.page === "tools" ? (
+            <ToolsPage section={route.section} />
+          ) : route.page === "extensions" ? (
+            <ExtensionsPage />
+          ) : (
+            <OverviewPage history={history} />
+          )}
+        </Suspense>
       </main>
       <QuickPanel
         open={quickPanelOpen}

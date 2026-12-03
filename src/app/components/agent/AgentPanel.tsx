@@ -38,7 +38,6 @@ import { canvasSpec } from "./canvas/library";
 import { viewSummary, type ViewKind } from "./canvas/program";
 import { AgentHistory } from "./AgentHistory";
 import { AgentRecall } from "./AgentRecall";
-import { AgentVoiceFade } from "./AgentVoiceFade";
 import { CaptureWaveform } from "../../overlay/CaptureWaveform";
 import { AgentWorkingLabel } from "./AgentWorkingLabel";
 
@@ -101,6 +100,8 @@ const RECALL_WIDTH = 380;
 /** The chat (and chat list) shell, in CSS px. The window is larger (room for
  * a generated view's max, NOTCH_REPLY in agent.rs) and clipped to the shell. */
 const CHAT_SIZE = { w: 600, h: 360 };
+/** The compact listening shell, in CSS px (`.agent-notch`; NOTCH_COMPACT in agent.rs). */
+const NOTCH_COMPACT = { w: 300, h: 24 };
 /** How far the user may drag the chat (AGENT_CHAT_MIN/MAX in
  * grain_commands.rs, which clamps again and keeps the size). */
 const CHAT_MIN = { w: 440, h: 260 };
@@ -230,10 +231,17 @@ export function AgentPanel() {
   const lastPillPhaseRef = useRef<"working" | "speaking" | null>(null);
   const closingRef = useRef(false);
   const [resizing, setResizing] = useState(false);
+  const [autohide, setAutohide] = useState(false);
   useEffect(() => {
     void commands
       .agentChatSize()
       .then((size) => setChatSize({ w: size.width, h: size.height }))
+      .catch(console.error);
+    void commands
+      .getAppSettings()
+      .then((res) => {
+        if (res.status === "ok") setAutohide(Boolean(res.data.agent_notch_autohide));
+      })
       .catch(console.error);
   }, []);
   const [canvasDraft, setCanvasDraft] = useState(false);
@@ -248,6 +256,8 @@ export function AgentPanel() {
   const shellRef = useRef<HTMLElement>(null);
   historyRef.current = history;
   const revealedRef = useRef(false);
+  // Cancels a pending compact clip after a collapse (see `collapse`).
+  const settleCollapseRef = useRef<(() => void) | null>(null);
   const [capture, setCapture] = useState<AgentNotchStatus | null>(null);
   const generationRef = useRef<number | null>(null);
   const contextRef = useRef<string | null>(null);
@@ -284,6 +294,8 @@ export function AgentPanel() {
     revealedRef.current = true;
     sawSpeechWhileCollapsedRef.current = false;
     lastPillPhaseRef.current = null;
+    settleCollapseRef.current?.();
+    settleCollapseRef.current = null;
     setRevealed(true);
     // Reopened after Escape/X shrank it to the compact pill.
     const saved = collapsedRef.current;
@@ -293,14 +305,29 @@ export function AgentPanel() {
     }
   }, []);
 
-  /** Collapse the open chat to the listening, working, or speaking pill (the
-   * host already clipped/resized it): show the compact status while it runs. */
+  /** Collapse the open chat to the listening, working, or speaking pill: show
+   * the compact status while the shell shrinks; the recording goes on. */
   const collapse = useCallback(() => {
     revealedRef.current = false;
     setRevealed(false);
     setGrown(false);
     setHoverOpening(false);
-    // The host holds the compact clip now; the shape effect starts over.
+    // Clip to the compact notch only once the shrink has settled (clipping
+    // first cut the animation off); a reopen meanwhile cancels it.
+    settleCollapseRef.current?.();
+    settleCollapseRef.current = whenSettled(
+      shellRef.current,
+      NOTCH_COMPACT.w,
+      NOTCH_COMPACT.h,
+      () => {
+        settleCollapseRef.current = null;
+        if (revealedRef.current) return;
+        void commands
+          .agentNotchShape({ width: NOTCH_COMPACT.w, height: NOTCH_COMPACT.h })
+          .catch(console.error);
+      },
+    );
+    // The shape effect starts over on the next reveal.
     clipRef.current = undefined;
     const isSpeaking = speechIdRef.current !== null;
     const isWorking =
@@ -645,7 +672,11 @@ export function AgentPanel() {
             setBusy(false);
           }
         }
-        if (status.opened && status.shown) open();
+        if (status.returned_view) {
+          setMode("chat");
+          presentUiRef.current(status.returned_view);
+        }
+        if (status.shown) open();
         generationRef.current = status.generation;
         setCapture({
           ...status,
@@ -701,15 +732,19 @@ export function AgentPanel() {
     return () => window.clearTimeout(timer);
   }, [hoverOpening, canOpenEarly, openEarly]);
 
-  /** Close the reply the same way the host closes it: retract, then close. */
+  /** Retract the notch while the host keeps any in-flight result. */
   const dismiss = useCallback(() => {
     if (closingRef.current) return;
     closingRef.current = true;
+    // Start retract animation immediately so fast closes never wait on IPC.
+    // The host times the close (Linux floating mode fades out in place).
     setClosing(true);
-    // Matches --notch-close in agent.css (and NOTCH_CLOSE in agent.rs);
-    // Linux floating mode fades out in place in 170ms.
-    window.setTimeout(() => void win.close(), isLinux ? 210 : 320);
-  }, [win, isLinux]);
+    void (async () => {
+      const generation =
+        generationRef.current ?? (await commands.agentNotchStatus()).generation;
+      await commands.agentDismissNotch(generation);
+    })().catch(console.error);
+  }, []);
 
   // On Linux floating mode: while collapsed in the status pill, keep it yellow
   // while processing and blue while speaking. If speech played and finished
@@ -1402,6 +1437,7 @@ export function AgentPanel() {
         ref={shellRef}
         className={`agent-notch${entering ? " is-entering" : ""}${revealed ? " is-reply" : ""}${fitted ? " is-fit" : ""}${closing ? " is-closing" : ""}${resizing ? " is-resizing" : ""}`}
         data-opened={capture?.opened ? "" : undefined}
+        data-autohide={autohide ? "" : undefined}
         style={
           {
             "--chat-w": `${chatSize.w}px`,
@@ -1427,16 +1463,6 @@ export function AgentPanel() {
         }
         aria-label={t("agent.brand")}
       >
-        {!revealed && (
-          <AgentVoiceFade
-            active={
-              !!capture?.listening &&
-              !capture.working &&
-              !capture.speaking &&
-              !closing
-            }
-          />
-        )}
         {!revealed && <span className="agent-notch-work" aria-hidden />}
         {canOpenEarly && <span className="agent-notch-fill" aria-hidden />}
         {/* One header for both states: the compact status crossfades into the
@@ -1452,9 +1478,7 @@ export function AgentPanel() {
                     {t(
                       capture?.speaking
                         ? "agent.notchSpeaking"
-                        : capture?.listening
-                          ? "agent.notchListening"
-                          : "agent.notchStarting",
+                        : "agent.notchListening",
                     )}
                   </span>
                 )}

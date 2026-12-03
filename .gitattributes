@@ -1,4 +1,4 @@
-# Merge policy for upstream (Handy) syncs — see Upstream/UPSTREAM.md.
+# Merge policy for upstream (Handy) syncs — run by tether; see .tether/notes/README.md.
 #
 # `merge=ours` keeps Grain's version whenever a file conflicts during an
 # upstream merge. It requires the driver to be defined once per clone:
@@ -21,19 +21,19 @@ CONTRIBUTING.md    merge=ours
 CONTRIBUTING_TRANSLATIONS.md merge=ours
 docs/**            merge=ours
 website/**         merge=ours
-Upstream/**        merge=ours
+.tether/**         merge=ours
 
 # Grain-owned CI (upstream workflows do not apply to this repo)
 .github/workflows/** merge=ours
 
-# [GRAIN] Frontend freeze — see docs/UI 2.0/PLAN.md.
+# [GRAIN] Frontend freeze — see docs/ARCHITECTURE.md.
 # The UI is being rewritten wholesale, so upstream's React tree is no longer a
 # base we build on. Measured before deciding: of upstream's last 22 commits, 17
 # touched the backend and 4 touched the frontend outside i18n — two of those for
 # features Grain deleted, two carrying *backend* knowledge (host accelerators,
 # locale resolution) that belongs in Rust, where we still merge everything.
 # merge=ours only wins conflicts, so the freeze is enforced by
-# Upstream/frontend_freeze.py, not by this line alone.
+# `tether check` (the owned area and its review gate), not by this line alone.
 #
 # WARNING — this line cannot tell an upstream merge from one of OUR OWN
 # branches, and it fires on both. Merging a Grain feature branch that edits a
@@ -76,10 +76,10 @@ src-tauri/Cargo.lock merge=ours
 # negations (`!path`) and rule order are semantic, so `union` can retain both
 # sides yet silently reverse one fork's intent. Review rare conflicts by rule.
 
-# Shared rerere resolutions (Upstream/rerere_cache.py): pre/postimages must
+# Shared rerere resolutions ([sync] rerere_cache in .tether/config.toml): pre/postimages must
 # stay byte-exact or rerere's conflict hashes stop matching — never convert
 # line endings.
-Upstream/rr-cache/** -text
+.tether/rr-cache/** binary
 
 # Font binaries must never be line-ending converted (would corrupt the file).
 *.ttf binary

@@ -103,7 +103,10 @@
     "unloadModel": "Unload Model",
     "model": "Model",
     "quit": "Quit",
-    "cancel": "Cancel"
+    "cancel": "Cancel",
+    "language": "Language",
+    "autoLanguage": "Auto",
+    "otherLanguages": "Other Languages"
   },
   "sidebar": {
     "general": "General",
@@ -122,22 +125,54 @@
       "label": "SETUP",
       "progress": "Setup progress",
       "continue": "Continue",
+      "back": "Back",
       "steps": {
         "microphone": "Microphone",
-        "models": "Models",
-        "shortcuts": "Shortcuts"
+        "models": "Model",
+        "shortcuts": "Shortcut"
+      },
+      "welcome": {
+        "title": "Welcome to Grain",
+        "description": "Speak in any app and Grain turns your voice into text. Three quick steps and you're ready.",
+        "start": "Get started",
+        "footerHint": "Everything here can be changed later in Settings.",
+        "steps": {
+          "microphone": {
+            "title": "Microphone",
+            "description": "Allow access and pick the input to use."
+          },
+          "models": {
+            "title": "Speech model",
+            "description": "Choose a model that runs on this device."
+          },
+          "shortcuts": {
+            "title": "Shortcut",
+            "description": "Set the keys that start dictation."
+          }
+        }
       },
       "microphone": {
-        "title": "Choose your microphone",
-        "description": "Select the input Grain will use for dictation.",
+        "title": "Let Grain hear you",
+        "description": "Allow microphone access, then choose the input Grain should listen to.",
         "inputLabel": "Input device",
         "checking": "Checking microphone access…",
+        "accessTitle": "Microphone access",
+        "accessDescription": "Grain needs your microphone to turn speech into text.",
         "allow": "Allow microphone",
-        "waitingPermission": "Waiting for permission…",
+        "openSettings": "Open Windows settings",
+        "waitingPermission": "Waiting…",
+        "waitingPrompt": "Choose Allow in the system prompt. Grain will notice right away.",
+        "waitingWindows": "Turn on microphone access for desktop apps, then come back. Grain will notice right away.",
+        "waitingAccessibility": "Turn on Grain in Accessibility settings, then come back. Grain will notice right away.",
+        "granted": "Microphone access is on",
         "enableShortcuts": "Enable shortcuts",
         "shortcutsTitle": "Enable global shortcuts",
         "shortcutsDescription": "Accessibility access lets Grain start capture and paste text in other apps.",
         "footerHint": "You can change your microphone in Settings.",
+        "blocked": {
+          "title": "Grain can't hear you",
+          "description": "Microphone access was turned off. Allow it again to keep dictating."
+        },
         "errors": {
           "continue": "Microphone setup could not finish. Please try again."
         },
@@ -145,14 +180,16 @@
         "systemDefault": "System default"
       },
       "models": {
-        "back": "Back"
+        "title": "Choose a speech model",
+        "description": "Models run entirely on this device. Pick one to download; you can switch anytime in Settings.",
+        "needsModel": "Download a model to continue"
       },
       "shortcuts": {
-        "title": "Set your shortcuts",
-        "description": "Choose the keys you will use to start dictation.",
-        "settingsNote": "Change these later in Settings → Capture.",
-        "back": "Back",
-        "finish": "Open Grain"
+        "title": "Set your dictation shortcut",
+        "description": "Press these keys in any app to start dictating. Click the shortcut to change it.",
+        "settingsNote": "Change this later in Settings → Capture.",
+        "finish": "Open Grain",
+        "finished": "You're all set"
       },
       "loading": "Preparing your workspace…",
       "localNote": "Speech models stay on this device.",
@@ -243,7 +280,7 @@
     },
     "permissions": {
       "title": "Permissions Required",
-      "description": "Handy needs a couple of permissions to work properly.",
+      "description": "Grain needs a couple of permissions to work properly.",
       "microphone": {
         "title": "Microphone Access",
         "description": "Required to hear your voice for transcription."
@@ -317,7 +354,7 @@
         "feedbackDesc": "Sounds the app plays when recording starts and stops."
       },
       "shortcut": {
-        "title": "Handy Shortcuts",
+        "title": "Grain Shortcuts",
         "description": "Configure keyboard shortcuts to trigger speech-to-text recording",
         "loading": "Loading shortcuts...",
         "none": "No shortcuts configured",
@@ -378,7 +415,7 @@
         "fits": "For your languages",
         "untested": "Untested"
       },
-      "untestedNote": "Not tested with Handy. They may be slower or make more mistakes.",
+      "untestedNote": "Not tested with Grain. They may be slower or make more mistakes.",
       "untestedHidden_one": "{{count}} more model isn’t tuned for dictation. Search to find it.",
       "untestedHidden_other": "{{count}} more models aren’t tuned for dictation. Search to find one.",
       "emptyYours": "No models yet. Pick one below: it downloads, then Grain uses it.",
@@ -485,11 +522,11 @@
       },
       "autostart": {
         "label": "Launch on Startup",
-        "description": "Automatically start Handy when you log in to your computer."
+        "description": "Automatically start Grain when you log in to your computer."
       },
       "showTrayIcon": {
         "label": "Show Tray Icon",
-        "description": "Display the Handy icon in the system tray."
+        "description": "Display the Grain icon in the system tray."
       },
       "agentNotchAutohide": {
         "label": "Hide the Agent notch",
@@ -757,7 +794,7 @@
       },
       "updateChecks": {
         "label": "Check for Updates",
-        "description": "Automatically check for new versions of Handy"
+        "description": "Automatically check for new versions of Grain"
       },
       "soundTheme": {
         "label": "Sound Theme",
@@ -833,11 +870,11 @@
       "title": "About",
       "version": {
         "title": "Version",
-        "description": "Current version of Handy"
+        "description": "Current version of Grain"
       },
       "appDataDirectory": {
         "title": "App Data Directory",
-        "description": "Location where Handy stores its data"
+        "description": "Location where Grain stores its data"
       },
       "sourceCode": {
         "title": "Source Code",
@@ -846,7 +883,7 @@
       },
       "supportDevelopment": {
         "title": "Support Development",
-        "description": "Help us continue building Handy",
+        "description": "Help us continue building Grain",
         "button": "Donate"
       },
       "acknowledgments": {
@@ -926,7 +963,7 @@
   },
   "accessibility": {
     "permissionsRequired": "Accessibility Permissions Required",
-    "permissionsDescription": "Handy needs accessibility permissions to type transcribed text.",
+    "permissionsDescription": "Grain needs accessibility permissions to type transcribed text.",
     "openSettings": "Open System Settings",
     "dismiss": "Dismiss"
   },
@@ -945,11 +982,20 @@
     "modelLoadFailed": "Failed to load model: {{model}}",
     "modelLoadFailedUnknown": "unknown model",
     "pasteFailedTitle": "Failed to Paste Text",
-    "pasteFailed": "Text could not be pasted into the active application."
+    "pasteFailed": "Text could not be pasted into the active application.",
+    "microphoneSilentTitle": "Microphone Is Silent",
+    "recordingFailedTitle": "Failed to Start Recording",
+    "modelLoadFailedTitle": "Failed to Load Model",
+    "noModelSelectedTitle": "No Model Selected",
+    "pasteBlockedElevatedTitle": "Can't Paste into Admin Apps",
+    "postProcessFailedTitle": "Pasted Without Post-Processing",
+    "filePostProcessFailedTitle": "Transcribed Without Post-Processing",
+    "fileTranscriptionFailedTitle": "File Transcription Failed",
+    "transcriptionFailedTitle": "Transcription Failed"
   },
   "appLanguage": {
     "title": "Application Language",
-    "description": "Change the language of the Handy interface"
+    "description": "Change the language of the Grain interface"
   },
   "ui2": {
     "brand": "GRAIN",

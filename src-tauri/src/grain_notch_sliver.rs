@@ -71,12 +71,15 @@ mod imp {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
     };
+    use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, KillTimer, LoadCursorW, RegisterClassW,
-        SetTimer, ShowWindow, UpdateLayeredWindow, IDC_HAND, MA_NOACTIVATE, SW_HIDE,
-        SW_SHOWNOACTIVATE, ULW_ALPHA, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN,
-        WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
-        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+        SetTimer, SetWindowPos, ShowWindow, UpdateLayeredWindow, EVENT_SYSTEM_FOREGROUND,
+        HWND_TOPMOST, IDC_HAND, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+        SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WINEVENT_OUTOFCONTEXT,
+        WINEVENT_SKIPOWNPROCESS, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN, WM_MOUSEACTIVATE,
+        WM_MOUSEMOVE, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
 
     /// The sliver, in CSS px. It never changes size: the bar fills inside it.
@@ -183,6 +186,8 @@ mod imp {
         epoch: Instant,
         /// Auto-hide position; ignored (fully down) otherwise.
         slide: Slide,
+        /// Foreground-change hook that keeps the sliver above other apps.
+        z_hook: HWINEVENTHOOK,
     }
 
     impl Sliver {
@@ -327,9 +332,11 @@ mod imp {
                 sliver.hidden = hidden;
                 sliver.hover_since = None;
                 sliver.fired = false;
-                // Auto-hiding, the closing notch hands back a sliver that is
-                // down; it then slides away.
-                sliver.slide = Slide::rest(if hidden { 0.0 } else { 1.0 });
+                // When autohide is enabled and no background run/speech is active,
+                // keep the restored sliver tucked away so closing a notch never
+                // flashes a stray sliver before hiding.
+                let autohide_idle = AUTOHIDE.load(Ordering::SeqCst) && !animated();
+                sliver.slide = Slide::rest(if hidden || autohide_idle { 0.0 } else { 1.0 });
                 Some(sliver.hwnd)
             }) else {
                 return;
@@ -341,10 +348,8 @@ mod imp {
                 } else {
                     reposition();
                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                    pin_on_top(hwnd);
                 }
-            }
-            if !hidden && AUTOHIDE.load(Ordering::SeqCst) {
-                tuck_away();
             }
             sync_work_timer();
         });
@@ -435,6 +440,16 @@ mod imp {
             // sliver existed); it shows the sliver again when it closes.
             let hidden = tauri::Manager::get_webview_window(app, crate::agent::PANEL_LABEL)
                 .is_some_and(|window| window.is_visible().unwrap_or(false));
+            // Out-of-context, so it is delivered on this (main) thread's pump.
+            let z_hook = SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                None,
+                Some(on_foreground),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            );
             SLIVER.with(|cell| {
                 *cell.borrow_mut() = Some(Sliver {
                     hwnd,
@@ -445,14 +460,55 @@ mod imp {
                     geometry: measure(app),
                     epoch: Instant::now(),
                     slide: Slide::rest(0.0),
+                    z_hook,
                 });
             });
             repaint();
             if !hidden {
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                pin_on_top(hwnd);
             }
         }
         sync_work_timer();
+    }
+
+    /// Put the sliver back at the top of the always-on-top band. Windows can
+    /// drop a topmost window under ordinary ones (Show Desktop, a shell
+    /// refresh) while it keeps its WS_EX_TOPMOST bit, leaving it hidden
+    /// behind every app.
+    fn pin_on_top(hwnd: HWND) {
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            );
+        }
+    }
+
+    /// Another app came to the front: re-pin the visible sliver above it.
+    /// Fires only on app switches, so it costs nothing while idle.
+    unsafe extern "system" fn on_foreground(
+        _hook: HWINEVENTHOOK,
+        _event: u32,
+        _hwnd: HWND,
+        _id_object: i32,
+        _id_child: i32,
+        _thread: u32,
+        _time: u32,
+    ) {
+        let visible = SLIVER.with(|cell| {
+            let slot = cell.try_borrow().ok()?;
+            let sliver = slot.as_ref()?;
+            (!sliver.hidden).then_some(sliver.hwnd)
+        });
+        if let Some(hwnd) = visible {
+            pin_on_top(hwnd);
+        }
     }
 
     fn destroy() {
@@ -460,6 +516,9 @@ mod imp {
             return;
         };
         unsafe {
+            if !sliver.z_hook.is_invalid() {
+                let _ = UnhookWinEvent(sliver.z_hook);
+            }
             let _ = KillTimer(Some(sliver.hwnd), TIMER_ID);
             let _ = KillTimer(Some(sliver.hwnd), WORK_TIMER_ID);
             let _ = DestroyWindow(sliver.hwnd);

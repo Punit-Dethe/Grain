@@ -1,6 +1,6 @@
-// Opt-in public nested read through the real Agent, approval and production SDK.
+// Opt-in public nested read through the real Agent and production SDK.
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { scriptedActionName, scriptedCall } from "./support.mjs";
 export const HF_ENDPOINT = "https://huggingface.co/mcp";
 export const HF_DOCUMENT =
   "hf://models/google-bert/bert-base-uncased/README.md";
@@ -40,38 +40,29 @@ export function verifyHfResult(content) {
 }
 
 export function hfReply(body) {
-  const results = body.messages.filter((item) => item.role === "tool");
-  const offered = body.tools.map((item) => item.function);
-  const actions = offered.filter((item) => item.name.startsWith("act__"));
-  const call = (name, args) => {
-    assert.ok(offered.some((item) => item.name === name));
+  const name = scriptedActionName(EXTENSION, "hf_fs");
+  const calls = body.messages
+    .flatMap((message) => message.tool_calls ?? [])
+    .filter((call) => call.function.name === name);
+  assert.ok(calls.length <= 1, "Public nested read was replayed");
+  if (calls.length) {
+    const results = body.messages.filter(
+      (message) =>
+        message.role === "tool" && message.tool_call_id === calls[0].id,
+    );
+    assert.equal(
+      results.length,
+      1,
+      "Expected one result for the exact public nested read",
+    );
     return {
-      tool_calls: [
-        {
-          id: "harness_" + randomUUID(),
-          type: "function",
-          function: { name, arguments: JSON.stringify(args) },
-        },
-      ],
+      content: "Harness verified public nested document read",
+      hfVerified: verifyHfResult(results[0].content),
     };
-  };
-  if (results.length === 0) {
-    assert.equal(actions.length, 0, "Action schema exposed before discovery");
-    return call("search_tools", { extension_id: EXTENSION, query: "" });
   }
-  if (results.length === 1) {
-    assert.equal(actions.length, 0);
-    const metadata = JSON.parse(results[0].content);
-    assert.equal(metadata.extension_id, EXTENSION);
-    assert.ok(metadata.tools.some((item) => item.tool_id === "hf_fs"));
-    return call("load_extension", {
-      extension_id: EXTENSION,
-      tool_ids: ["hf_fs"],
-    });
-  }
-  if (results.length === 2) {
-    assert.equal(actions.length, 1, "Selective loading exposed other schemas");
-    const schema = actions[0].parameters;
+  const selected = body.tools.find((tool) => tool.function.name === name);
+  if (selected) {
+    const schema = selected.function.parameters;
     assert.equal(schema.type, "object");
     assert.equal(schema.properties.operations.type, "array");
     const operation = schema.properties.operations.items;
@@ -80,15 +71,19 @@ export function hfReply(body) {
     assert.equal(operation.properties.args.items.type, "string");
     assert.ok(operation.properties.cmd.enum.includes("cat"));
     return {
-      ...call(actions[0].name, HF_INPUT),
-      hfAction: { name: actions[0].name, input: structuredClone(HF_INPUT) },
+      ...scriptedCall(name, HF_INPUT),
+      hfAction: { name, input: structuredClone(HF_INPUT) },
     };
   }
-  assert.equal(results.length, 3, "Public nested read was replayed");
-  return {
-    content: "Harness verified public nested document read",
-    hfVerified: verifyHfResult(results[2].content),
-  };
+  assert.ok(body.tools.some((tool) => tool.function.name === "search_tools"));
+  assert.ok(
+    !body.messages.some((message) => message.role === "tool"),
+    "Search did not expose the exact public nested tool",
+  );
+  return scriptedCall("search_tools", {
+    extension_id: EXTENSION,
+    queries: ["hf_fs"],
+  });
 }
 
 export function verifyHfModel(entries) {
@@ -161,19 +156,17 @@ export function hfHandlers(ctx) {
             const before = (await attempts()).length,
               start = ctx.model().journal.length;
             const page = await ctx.request("mcp_hf_read");
-            assert.equal(
-              (await attempts()).length,
-              before,
-              "Public read escaped approval",
-            );
-            await ctx.activate(
-              page.locator(".agc-confirm-actions .agc-action-btn"),
-            );
             await ctx.waitFor(
               "Actual public nested read finishes",
               async () => !(await ctx.status()).agent.active,
               { timeoutMs: 55000 },
             );
+            const modelError = ctx
+              .model()
+              .journal.slice(start)
+              .find((item) => item.state === "error");
+            if (modelError)
+              throw new Error(`Scripted model rejected: ${modelError.error}`);
             const after = await attempts();
             assert.equal(
               after.length,
@@ -188,7 +181,9 @@ export function hfHandlers(ctx) {
                 : entries,
             );
             await page
-              .getByText("BERT base model (uncased)", { exact: false })
+              .getByText("Harness verified public nested document read", {
+                exact: false,
+              })
               .first()
               .waitFor({ state: "visible", timeout: 10000 });
             assert.ok(
@@ -196,7 +191,6 @@ export function hfHandlers(ctx) {
             );
             Object.assign(observation, {
               status: "Pass",
-              approvalRequired: true,
               backendAttempts: 1,
               result,
             });

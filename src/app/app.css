@@ -282,6 +282,13 @@ html[data-theme="light"] body {
   transition: grid-template-columns 0.32s var(--ease-out);
 }
 
+.startup-status {
+  grid-column: 1 / -1;
+  place-self: center;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
 .app::after {
   content: "";
   position: fixed;
@@ -1059,6 +1066,13 @@ kbd,
   border: 1px solid var(--hairline);
   border-radius: var(--radius-lg);
   background: var(--bg-1);
+}
+
+.main > .startup-status {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
 }
 
 .page {

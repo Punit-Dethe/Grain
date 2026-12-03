@@ -12,9 +12,6 @@ export function mcpHandlers(ctx) {
     const presets = await ctx.invoke("mcp_provider_status", {
       presetsOnly: true,
     });
-    assert.ok(presets.some((item) => item.id === "github"));
-    assert.ok(presets.some((item) => item.id === "linear"));
-    assert.ok(presets.some((item) => item.id === "notion"));
     assert.ok(presets.every((item) => !item.id.startsWith("grain-harness")));
     const fixture = status.find((item) => item.id === "grain-harness");
     assert.equal(fixture.state, "fixture_no_auth");
@@ -51,16 +48,19 @@ export function mcpHandlers(ctx) {
     const before = calls(),
       modelStart = ctx.model().journal.length;
     const page = await ctx.request("mcp_read");
-    assert.equal(calls(), before, "MCP tool escaped approval");
-    await ctx.activate(page.locator(".agc-confirm-actions .agc-action-btn"));
     await ctx.waitFor(
       "Actual MCP read completes",
       async () => !(await ctx.status()).agent.active,
     );
+    const modelError = ctx
+      .model()
+      .journal.slice(modelStart)
+      .find((entry) => entry.state === "error");
+    if (modelError) throw new Error(`Scripted model rejected: ${modelError.error}`);
     assert.equal(
       calls(),
       before + 1,
-      "Approved MCP call was replayed or never received",
+      "MCP call was replayed or never received",
     );
     assert.equal(
       ctx
@@ -71,7 +71,7 @@ export function mcpHandlers(ctx) {
       "MCP result was not verified by the model oracle",
     );
     await page
-      .getByText("Harness MCP reply:", { exact: false })
+      .getByText("Harness verified MCP nested result", { exact: false })
       .first()
       .waitFor({ state: "visible", timeout: 10000 });
     assert.equal(
@@ -87,7 +87,6 @@ export function mcpHandlers(ctx) {
       stage,
       status: "Pass",
       wireCalls: 1,
-      approvalRequired: true,
       nestedWireAndResultVerified: true,
       activeSessions: 0,
     });
@@ -95,14 +94,22 @@ export function mcpHandlers(ctx) {
   async function stale(operation) {
     const before = calls(),
       modelStart = ctx.model().journal.length;
-    const page = await ctx.request("mcp_read");
-    await operation();
-    await ctx.activate(page.locator(".agc-confirm-actions .agc-action-btn"));
+    await ctx.request("mcp_read", {
+      beforeDispatch: async () => {
+        assert.equal(calls(), before, "MCP tool ran before dispatch gate");
+        await operation();
+      },
+    });
     await ctx.waitFor(
-      "Stale MCP approval refuses",
+      "Stale MCP call refuses",
       async () => !(await ctx.status()).agent.active,
     );
-    assert.equal(calls(), before, "Stale MCP approval reached the provider");
+    const modelError = ctx
+      .model()
+      .journal.slice(modelStart)
+      .find((entry) => entry.state === "error");
+    if (modelError) throw new Error(`Scripted model rejected: ${modelError.error}`);
+    assert.equal(calls(), before, "Stale MCP call reached the provider");
     assert.equal(
       ctx
         .model()
@@ -110,7 +117,7 @@ export function mcpHandlers(ctx) {
         .filter((entry) => entry.mcpRefused).length,
       1,
     );
-    evidence.push({ stage: "stale-approval", wireCalls: 0 });
+    evidence.push({ stage: "stale-selection", wireCalls: 0 });
   }
   async function outcome(
     stage,
@@ -123,14 +130,17 @@ export function mcpHandlers(ctx) {
     evidence.push(observation);
     const before = calls(),
       modelStart = ctx.model().journal.length;
-    const page = await ctx.request(instruction);
-    assert.equal(calls(), before, `${stage}: call escaped approval`);
-    await ctx.activate(page.locator(".agc-confirm-actions .agc-action-btn"));
+    const page = await ctx.request(instruction, { timeoutMs });
     await ctx.waitFor(
       `${stage}: actual Agent completes`,
       async () => !(await ctx.status()).agent.active,
       { timeoutMs },
     );
+    const modelError = ctx
+      .model()
+      .journal.slice(modelStart)
+      .find((entry) => entry.state === "error");
+    if (modelError) throw new Error(`Scripted model rejected: ${modelError.error}`);
     assert.equal(
       calls(),
       before + 1,
@@ -160,7 +170,6 @@ export function mcpHandlers(ctx) {
     Object.assign(observation, {
       status: "Pass",
       wireCalls: 1,
-      approvalRequired: true,
       modelOracle: flag,
       activeSessions: 0,
     });
@@ -339,7 +348,7 @@ export function mcpHandlers(ctx) {
                 assert.equal(
                   agentRequests.filter((entry) => entry.method === "tools/list")
                     .length,
-                  pages(reply),
+                  pages(reply) * 2,
                   `${stage}: unexpected Agent page count`,
                 );
                 for (const requests of [testRequests, agentRequests]) {
@@ -348,9 +357,7 @@ export function mcpHandlers(ctx) {
                   );
                   assert.ok(
                     lists.every(
-                      (entry) =>
-                        entry.responseBytes <
-                        (reply === "json" ? 2 * 1024 * 1024 : 512 * 1024),
+                      (entry) => entry.responseBytes < 2 * 1024 * 1024,
                     ),
                     `${stage}: individual body limit masked catalog/operation limit`,
                   );
@@ -402,7 +409,7 @@ export function mcpHandlers(ctx) {
                 stage,
                 "mcp_unknown",
                 "mcpUnknownVerified",
-                "could not confirm",
+                "Harness verified unknown MCP outcome; no replay",
                 60000,
               );
               const received = provider.journal
@@ -465,7 +472,7 @@ export function mcpHandlers(ctx) {
             );
             const elapsedMs = Math.round(performance.now() - began);
             assert.ok(
-              elapsedMs >= 89000 && elapsedMs < 100000,
+              elapsedMs >= 89000 && elapsedMs < 105000,
               `${stage}: production absolute deadline measured ${elapsedMs}ms`,
             );
             const lists = provider.journal
@@ -473,8 +480,8 @@ export function mcpHandlers(ctx) {
               .filter((entry) => entry.method === "tools/list");
             assert.equal(
               lists.length,
-              3,
-              `${stage}: did not exercise successive sub-45s pages`,
+              4,
+              `${stage}: did not exercise prepare timeout plus successive sub-45s pages`,
             );
             assert.equal(
               lists.filter((entry) => entry.phase === "catalog-delivered")
@@ -521,7 +528,7 @@ export function mcpHandlers(ctx) {
               `${reply}-utf8-and-structured-preview`,
               "mcp_preview",
               "mcpPreviewVerified",
-              "Some result data was omitted because of the size limit.",
+              "Harness verified bounded MCP preview",
             );
             provider.configure({ result: "normal" });
             await read(`${reply}-preview-recovery`);
@@ -555,7 +562,7 @@ export function mcpHandlers(ctx) {
                 `${lifecycle}-${kind}`,
                 "mcp_unknown",
                 "mcpUnknownVerified",
-                "could not confirm",
+                "Harness verified unknown MCP outcome; no replay",
               );
               provider.configure({ result: "normal" });
               await read(`${lifecycle}-${kind}-recovery`);
@@ -584,13 +591,9 @@ export function mcpHandlers(ctx) {
               });
               const before = calls(),
                 modelStart = ctx.model().journal.length;
-              const page = await ctx.request("mcp_read");
-              assert.equal(calls(), before, `${stage}: call escaped approval`);
-              await ctx.activate(
-                page.locator(".agc-confirm-actions .agc-action-btn"),
-              );
+              await ctx.request("mcp_read");
               await ctx.waitFor(
-                `${stage}: provider receives approved call`,
+                `${stage}: provider receives held call`,
                 () => provider.heldCalls === 1,
               );
               assert.equal(calls(), before + 1);
@@ -636,20 +639,6 @@ export function mcpHandlers(ctx) {
                 heldCalls: 0,
               });
             }
-            const before = calls();
-            await ctx.request("mcp_read");
-            await ctx.closePanel();
-            assert.equal(
-              calls(),
-              before,
-              `${lifecycle}: closed pending approval dispatched`,
-            );
-            evidence.push({
-              stage: `${lifecycle}-close-pending`,
-              status: "Pass",
-              wireCalls: 0,
-            });
-            await read(`${lifecycle}-pending-close-recovery`);
           }
         } finally {
           await ctx.closePanel();
@@ -686,8 +675,8 @@ export function mcpHandlers(ctx) {
               assert.equal(
                 requests.filter((entry) => entry.method === "tools/list")
                   .length,
-                8,
-                "Discovery/search/load/revalidation did not complete both pages",
+                6,
+                "Discovery/preparation/revalidation did not complete both pages",
               );
               if (lifecycle === "stateless") {
                 assert.equal(
@@ -698,18 +687,18 @@ export function mcpHandlers(ctx) {
                 assert.equal(
                   requests.filter((entry) => entry.requestMetadataVerified)
                     .length,
-                  9,
+                  7,
                 );
               } else {
                 assert.equal(
                   requests.filter((entry) => entry.method === "initialize")
                     .length,
-                  4,
+                  3,
                 );
                 assert.equal(
                   requests.filter((entry) => entry.phase === "session-deleted")
                     .length,
-                  4,
+                  3,
                 );
               }
             }

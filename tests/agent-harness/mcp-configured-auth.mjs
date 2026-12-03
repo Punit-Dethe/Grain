@@ -127,17 +127,24 @@ export function configuredAuthHandlers(ctx) {
   ) {
     const baseline = calls().length,
       start = ctx.model().journal.length;
-    const page = await ctx.request(
+    await ctx.request(
       `mcp_configured_${disabled ? "disabled" : "account"}_${account.toLowerCase()}`,
+      mutation
+        ? {
+            beforeDispatch: async () => {
+              assert.equal(calls().length, baseline);
+              await mutation();
+            },
+          }
+        : undefined,
     );
-    assert.equal(calls().length, baseline);
-    if (mutation) await mutation();
-    await ctx.activate(page.locator(".agc-confirm-actions .agc-action-btn"));
     await ctx.waitFor(
       "Configured authenticated Agent stops",
       async () => !(await ctx.status()).agent.active,
     );
     const receipts = ctx.model().journal.slice(start);
+    const modelError = receipts.find((x) => x.state === "error");
+    if (modelError) throw new Error(`Configured model rejected: ${modelError.error}`);
     if (refused) {
       assert.equal(receipts.filter((x) => x.mcpAccountRefused).length, 1);
       assert.equal(calls().length, baseline);
@@ -354,10 +361,7 @@ export function configuredAuthHandlers(ctx) {
             ctx.provider().configure({ lifecycle, reply, result: "held" });
             const baseline = calls().length,
               start = ctx.model().journal.length;
-            const page = await ctx.request("mcp_configured_unknown");
-            await ctx.activate(
-              page.locator(".agc-confirm-actions .agc-action-btn"),
-            );
+            await ctx.request("mcp_configured_unknown");
             await ctx.waitFor(
               "Configured client reply held",
               () => ctx.provider().heldCalls === 1,
@@ -605,10 +609,7 @@ export function configuredAuthHandlers(ctx) {
             ctx.provider().configure({ lifecycle, reply, result: "held" });
             const baseline = calls().length,
               start = ctx.model().journal.length;
-            const page = await ctx.request("mcp_configured_unknown");
-            await ctx.activate(
-              page.locator(".agc-confirm-actions .agc-action-btn"),
-            );
+            await ctx.request("mcp_configured_unknown");
             await ctx.waitFor(
               "Configured account reply held",
               () => ctx.provider().heldCalls === 1,

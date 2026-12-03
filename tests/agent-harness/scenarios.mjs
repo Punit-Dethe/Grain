@@ -22,6 +22,13 @@ export const scenarios = [
     description:
       "Closing the real Agent cancels its held model request and a fresh request succeeds",
   },
+  {
+    id: "agent.closed-notch-view",
+    suite: "smoke",
+    checks: [],
+    description:
+      "A generated view reopens after dismissing the expanded notch during its request",
+  },
   ...[
     [
       "agent.workflow-stop-mcp",
@@ -228,7 +235,7 @@ scenarios.push(
     suite: "mcp-auth",
     checks: [31],
     description:
-      "Authenticated JSON/SSE modern/legacy held/pending close, bounded cleanup, late reply refusal, preserved real grant and fresh/restart A reads",
+      "Authenticated JSON/SSE modern/legacy held close, bounded cleanup, late reply refusal, preserved real grant and fresh/restart A reads",
   },
   {
     id: "mcp.live-read-disable",
@@ -325,7 +332,7 @@ scenarios.push(
     suite: "mcp",
     checks: [31],
     description:
-      "Modern/legacy JSON/SSE approved held calls and pending approvals close through real Agent UI; late replies cannot contaminate fresh sessions",
+      "Modern/legacy JSON/SSE held calls close through real Agent UI; late replies cannot contaminate fresh sessions",
   },
   {
     id: "mcp.catalog-budgets",

@@ -1,5 +1,5 @@
 /* Extensions page: one Connected list (built-ins, then Composio apps), Browse apps.
-   Custom MCP keeps mcp-connections.css. */
+   Your MCP servers keep mcp-connections.css. */
 
 /* Fixed head: title and page actions on one line, search right under it. */
 .ext-page-head {
@@ -565,8 +565,4 @@ html[data-theme="light"] .ext-key-field {
   color: var(--text-3);
   font-size: 12px;
   line-height: 1.45;
-}
-
-.ext-section ~ .mcp-custom-connections {
-  margin-top: 36px;
 }

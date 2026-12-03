@@ -9,10 +9,10 @@ publish = false
 
 [dependencies]
 grain-tdt = { path = "../../crates/grain-tdt" }
-transcribe-cpp = { version = "=0.4.0", default-features = false, features = ["dynamic-backends"] }
+transcribe-cpp = { version = "=0.4.2", default-features = false, features = ["dynamic-backends"] }
 hound = "3.5"
 serde_json = "1"
 
 [patch.crates-io]
-transcribe-cpp = { git = "https://github.com/Punit-Dethe/transcribe.cpp.git", rev = "1d1ce5fcf9ea011dff6379d2c35ef484d73f30d4" }
-transcribe-cpp-sys = { git = "https://github.com/Punit-Dethe/transcribe.cpp.git", rev = "1d1ce5fcf9ea011dff6379d2c35ef484d73f30d4" }
+transcribe-cpp = { git = "https://github.com/Punit-Dethe/transcribe.cpp.git", rev = "a18385e39880eb19edd36c315b20868e5423131e" }
+transcribe-cpp-sys = { git = "https://github.com/Punit-Dethe/transcribe.cpp.git", rev = "a18385e39880eb19edd36c315b20868e5423131e" }

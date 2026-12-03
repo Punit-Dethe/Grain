@@ -73,7 +73,7 @@ export function configuredRuntimeHandlers(ctx) {
     const model = ctx.model();
     let mutated = false;
     if (mutation)
-      model.beforeNextConfiguredCall(async () => {
+      model.beforeNextToolCall(async () => {
         assert.equal(calls(), before, "Configured tool ran before selection");
         await mutation();
         mutated = true;
@@ -97,7 +97,7 @@ export function configuredRuntimeHandlers(ctx) {
       if (outcome.state === "error")
         throw new Error(`Configured model rejected: ${outcome.error}`);
     } finally {
-      model.beforeNextConfiguredCall(undefined);
+      model.beforeNextToolCall(undefined);
     }
     assert.equal(mutated, Boolean(mutation));
     const receipts = ctx

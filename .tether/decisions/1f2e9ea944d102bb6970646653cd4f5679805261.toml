@@ -1,0 +1,5 @@
+[review.suppressed]
+outcome = "adapted"
+problem = "drop the OpenBLAS dependency"
+destinations = ["src-tauri/tauri.conf.json", ".github/workflows/build.yml"]
+evidence = "The fork cherry-picks upstream a0729fa5 (system BLAS off by default) instead of TRANSCRIBE_CMAKE_ARGS, which Grain's official build rejects; libopenblas removed from tauri.conf.json deb/rpm depends and the build/test workflows."

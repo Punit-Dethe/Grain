@@ -137,16 +137,30 @@ const MAX_RESULT_BYTES: usize = 16 * 1024;
 
 type SdkService = rmcp::service::RunningService<rmcp::service::RoleClient, ClientConfig>;
 
+/// One operation's MCP session. HTTP sessions are opened for the operation and
+/// closed after it. A local command's session belongs to `local::supervisor()`
+/// and stays warm between operations.
+enum Link {
+    Http(SdkService),
+    Local {
+        peer: rmcp::service::Peer<rmcp::service::RoleClient>,
+        provider_id: String,
+    },
+}
+
 struct McpService {
-    inner: SdkService,
+    link: Link,
     cancel: tokio::sync::watch::Sender<bool>,
     dispatched: std::sync::atomic::AtomicBool,
 }
 
 impl std::ops::Deref for McpService {
-    type Target = SdkService;
+    type Target = rmcp::service::Peer<rmcp::service::RoleClient>;
     fn deref(&self) -> &Self::Target {
-        &self.inner
+        match &self.link {
+            Link::Http(service) => service.peer(),
+            Link::Local { peer, .. } => peer,
+        }
     }
 }
 
@@ -275,6 +289,10 @@ fn runtime_provider(app: &AppHandle, id: &str) -> Result<RuntimeProvider, String
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Registration {
     Anonymous,
+    /// Loopback-only HTTP server on this machine; no account.
+    LocalHttp,
+    /// Local command spoken to over stdio; no account.
+    Stdio,
     Dynamic,
     PreRegistered,
     #[cfg(feature = "agent-harness")]
@@ -282,14 +300,16 @@ enum Registration {
 }
 
 fn requires_account(item: &Provider<'_>) -> bool {
-    if item.registration == Registration::Anonymous {
+    if matches!(
+        item.registration,
+        Registration::Anonymous | Registration::LocalHttp | Registration::Stdio
+    ) {
         return false;
     }
     #[cfg(feature = "agent-harness")]
     if item.registration == Registration::NoAuthFixture {
         return false;
     }
-    let _ = item;
     true
 }
 
@@ -340,8 +360,15 @@ impl Provider<'_> {
         grain_core::mcp_connections::ConnectionDefinition,
         grain_core::mcp_connections::RegistryError,
     > {
-        use grain_sdk::mcp::{McpAuthentication, RemoteMcpConnection};
-        grain_core::mcp_connections::ConnectionDefinition::validate(RemoteMcpConnection {
+        // Configured connections revalidate their own stored definition, so
+        // local transports pass the same admission as remote ones.
+        if let Some(owner) = self.ownership {
+            return grain_core::mcp_connections::ConnectionDefinition::validate(
+                owner.definition().clone(),
+            );
+        }
+        use grain_sdk::mcp::{McpAuthentication, McpConnection};
+        grain_core::mcp_connections::ConnectionDefinition::validate(McpConnection::Remote {
             name: self.name.into(),
             url: self.endpoint.into(),
             headers: self.headers(),
@@ -441,6 +468,9 @@ pub struct McpHttpClient(pub reqwest_mcp::Client);
 
 #[path = "grain_mcp_destination.rs"]
 mod destination;
+
+#[path = "grain_mcp_local.rs"]
+pub mod local;
 
 #[path = "grain_mcp_composio.rs"]
 pub mod composio;
@@ -550,7 +580,9 @@ fn provider_destination_policy(item: &Provider<'_>) -> Result<destination::Polic
             return Ok(destination::Policy::OwnedOrigins(origins));
         }
     }
-    let _ = item;
+    if item.registration == Registration::LocalHttp {
+        return Ok(destination::Policy::LocalLoopback);
+    }
     Ok(destination::Policy::Public)
 }
 
@@ -597,7 +629,9 @@ fn provider_http(app: &AppHandle, item: &Provider<'_>) -> Result<reqwest_mcp::Cl
         provider_endpoint(item)?;
         return crate::grain_agent_harness_mcp::client().map(|(_, client)| client);
     }
-    let _ = item;
+    if item.registration == Registration::LocalHttp {
+        return destination::loopback_client();
+    }
     app.try_state::<McpHttpClient>()
         .map(|client| client.0.clone())
         .ok_or_else(|| "MCP HTTP client unavailable".into())
@@ -1225,13 +1259,11 @@ pub async fn mcp_provider_status(
 /// them. Each has its own Agent switch in settings.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum BuiltIn {
-    /// Drives the user's own browser through the Grain Pilot extension.
-    Pilot,
     /// Lets the Agent read Recall meetings, in-process (`grain_recall_agent`).
     Recall,
 }
 
-const BUILT_INS: [BuiltIn; 2] = [BuiltIn::Pilot, BuiltIn::Recall];
+const BUILT_INS: [BuiltIn; 1] = [BuiltIn::Recall];
 
 impl BuiltIn {
     fn from_id(id: &str) -> Option<Self> {
@@ -1241,52 +1273,44 @@ impl BuiltIn {
     /// Extensions page id.
     fn id(self) -> &'static str {
         match self {
-            BuiltIn::Pilot => "pilot",
             BuiltIn::Recall => "recall",
         }
     }
 
     fn name(self) -> &'static str {
         match self {
-            BuiltIn::Pilot => grain_core::pilot::PROVIDER_NAME,
             BuiltIn::Recall => crate::grain_recall_agent::PROVIDER_NAME,
         }
     }
 
     fn description(self) -> &'static str {
         match self {
-            BuiltIn::Pilot => "Let the Agent do things in your own browser, signed in as you, through the Grain Pilot extension (Chrome, Edge and Brave).",
             BuiltIn::Recall => "Let the Agent search and read your recorded meetings. Read-only; meeting text goes to the Agent's AI provider only when it looks something up. AI apps like Claude are set up in Recall settings.",
         }
     }
 
     fn setup_url(self) -> &'static str {
         match self {
-            BuiltIn::Pilot => "https://github.com/alibaba/page-agent",
             BuiltIn::Recall => "",
         }
     }
 
     fn enabled(self, settings: &crate::settings::AppSettings) -> bool {
         match self {
-            BuiltIn::Pilot => settings.pilot_enabled,
             BuiltIn::Recall => settings.recall_agent_enabled,
         }
     }
 
     fn set_enabled(self, settings: &mut crate::settings::AppSettings, enabled: bool) {
         match self {
-            BuiltIn::Pilot => settings.pilot_enabled = enabled,
             BuiltIn::Recall => settings.recall_agent_enabled = enabled,
         }
     }
 
-    /// Make sure what it runs is present: the error says how to fix it. For
-    /// Pilot this registers the browser host and opens the link. Recall runs
-    /// nothing: its tools read files only during an Agent call.
-    async fn prepare(self, app: &AppHandle) -> Result<(), String> {
+    /// Make sure what it runs is present: the error says how to fix it. Recall
+    /// runs nothing: its tools read files only during an Agent call.
+    async fn prepare(self, _app: &AppHandle) -> Result<(), String> {
         match self {
-            BuiltIn::Pilot => crate::grain_pilot::prepare(app).await.map(|_| ()),
             BuiltIn::Recall => Ok(()),
         }
     }
@@ -1294,16 +1318,13 @@ impl BuiltIn {
     /// Switched off (still connected): stop what it runs.
     fn switched_off(self) {
         match self {
-            BuiltIn::Pilot => crate::grain_pilot::stop_in_background(),
             BuiltIn::Recall => {}
         }
     }
 
-    /// Disconnected: forget everything it kept (Pilot's browser host
-    /// registration).
-    fn disconnected(self, app: &AppHandle) {
+    /// Disconnected: forget everything it kept.
+    fn disconnected(self, _app: &AppHandle) {
         match self {
-            BuiltIn::Pilot => crate::grain_pilot::disconnect_in_background(app),
             BuiltIn::Recall => {}
         }
     }
@@ -2266,6 +2287,26 @@ pub(crate) async fn list_tools_until(
     provider_id: &str,
     deadline: tokio::time::Instant,
 ) -> Result<McpToolSet, String> {
+    discover(app, provider_id, deadline, true).await
+}
+
+/// The Extensions page's Test button: discovers even before the connection is
+/// switched on, and a switched-off local command does not stay running.
+pub(super) async fn test_tools(app: &AppHandle, provider_id: &str) -> Result<McpToolSet, String> {
+    let deadline = tokio::time::Instant::now() + OPERATION_TIMEOUT;
+    let result = discover(app, provider_id, deadline, false).await;
+    if runtime_provider(app, provider_id).is_ok_and(|owner| !owner.enabled(app)) {
+        local::supervisor().stop(provider_id);
+    }
+    result
+}
+
+async fn discover(
+    app: &AppHandle,
+    provider_id: &str,
+    deadline: tokio::time::Instant,
+    require_enabled: bool,
+) -> Result<McpToolSet, String> {
     if composio::is_provider(provider_id) {
         return tokio::time::timeout_at(deadline, composio::list_tools(app, provider_id))
             .await
@@ -2281,7 +2322,7 @@ pub(crate) async fn list_tools_until(
         .await
         .map_err(|_| "MCP operation queue timed out")??;
     let queued_ms = started.elapsed().as_millis();
-    if !owner.enabled(app) {
+    if require_enabled && !owner.enabled(app) {
         return Err(format!("{} MCP is disabled in Grain Settings", item.name));
     }
     let http = provider_http(app, item)?;
@@ -2313,7 +2354,7 @@ pub(crate) async fn list_tools_until(
         }),
     );
     let tools = result??;
-    if !owner.enabled(app) {
+    if require_enabled && !owner.enabled(app) {
         return Err("The MCP extension was disabled during discovery.".into());
     }
     let raw_digest = tool_set_digest(item, &tools)?;
@@ -2344,7 +2385,27 @@ async fn open_service(
     operation: &session::Lease,
     deadline: tokio::time::Instant,
 ) -> Result<McpService, ExecutionFailure> {
-    if item.registration == Registration::Anonymous {
+    if item.registration == Registration::Stdio {
+        let binding = item
+            .ownership
+            .map(|owner| owner.bind(""))
+            .unwrap_or_default();
+        let peer = local::open(item, &binding, deadline)
+            .await
+            .map_err(|message| before_dispatch(FailureClass::Network, message))?;
+        return Ok(McpService {
+            link: Link::Local {
+                peer,
+                provider_id: item.id.into(),
+            },
+            cancel: tokio::sync::watch::channel(false).0,
+            dispatched: std::sync::atomic::AtomicBool::new(false),
+        });
+    }
+    if matches!(
+        item.registration,
+        Registration::Anonymous | Registration::LocalHttp
+    ) {
         let endpoint = provider_endpoint(item).map_err(|_| Recovery::Configuration.failure())?;
         let client = bounded_http::BoundedClient::guarded(
             http,
@@ -2518,7 +2579,7 @@ async fn serve_http_once<
             )
         })
         .map(|inner| McpService {
-            inner,
+            link: Link::Http(inner),
             cancel,
             dispatched: std::sync::atomic::AtomicBool::new(false),
         })
@@ -2526,10 +2587,15 @@ async fn serve_http_once<
 
 async fn close_service(mut service: McpService) -> bool {
     service.cancel.send_replace(true);
-    let closed = matches!(
-        service.inner.close_with_timeout(CLEANUP_TIMEOUT).await,
-        Ok(Some(_))
-    );
+    let inner = match &mut service.link {
+        Link::Http(inner) => inner,
+        Link::Local { provider_id, .. } => {
+            // Stays warm; the idle timer restarts from now.
+            local::supervisor().touch(provider_id);
+            return true;
+        }
+    };
+    let closed = matches!(inner.close_with_timeout(CLEANUP_TIMEOUT).await, Ok(Some(_)));
     if !closed {
         // No provider exception or payload belongs in diagnostics.
         log::warn!("[GRAIN] MCP service cleanup did not finish within its deadline");
@@ -3284,13 +3350,21 @@ mod tests {
 
     #[test]
     fn catalog_connections_preserve_endpoints_auth_and_deployed_vault_keys() {
-        use grain_sdk::mcp::McpAuthentication;
+        use grain_sdk::mcp::{McpAuthentication, McpConnection};
         let mut keys = std::collections::BTreeSet::new();
         for item in CATALOG {
             let connection = item.connection_definition().unwrap();
-            assert_eq!(connection.definition().url, item.endpoint);
+            let McpConnection::Remote {
+                url,
+                authentication,
+                ..
+            } = connection.definition()
+            else {
+                panic!("catalog connections are remote");
+            };
+            assert_eq!(url, item.endpoint);
             assert_eq!(
-                connection.definition().authentication,
+                *authentication,
                 if requires_account(item) {
                     McpAuthentication::OAuth {}
                 } else {

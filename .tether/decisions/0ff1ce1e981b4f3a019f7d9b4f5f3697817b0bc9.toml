@@ -1,0 +1,5 @@
+[review.suppressed]
+outcome = "adapted"
+problem = "transcribe.cpp 0.4.2 bump"
+destinations = ["src-tauri/Cargo.toml", "native/transcribe-fork.json", "src-tauri/src/grain_engine.rs"]
+evidence = "Grain's paired fork merged v0.4.2 (fork a18385e3, ABI ca6210cb5ea18ccd, contract 6, IDs 29-31 kept); exact pins lifted to =0.4.2 in both workspaces; ModelOptions call sites use ..Default::default(). 63 native, fork Rust and 778 Grain lib tests pass."

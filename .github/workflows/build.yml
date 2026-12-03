@@ -19,7 +19,7 @@ on:
       asset-prefix:
         required: false
         type: string
-        default: "handy"
+        default: "grain"
       asset-name-pattern:
         required: false
         type: string
@@ -118,20 +118,13 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev \
-            librsvg2-dev patchelf libasound2-dev libopenblas-dev libx11-dev \
-            libxtst-dev libxrandr-dev libgtk-layer-shell-dev xdg-utils
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev             librsvg2-dev patchelf libasound2-dev libx11-dev             libxtst-dev libxrandr-dev libgtk-layer-shell-dev xdg-utils
 
       - name: Verify gtk-layer-shell runtime dependency (Ubuntu)
         if: contains(inputs.platform, 'ubuntu')
         run: |
           dpkg-query -W -f='${Status}\n' libgtk-layer-shell0 | grep -q "install ok installed"
           ldconfig -p | grep -F 'libgtk-layer-shell.so.0' > /dev/null
-
-      - name: Verify OpenBLAS runtime dependency (Ubuntu)
-        if: contains(inputs.platform, 'ubuntu')
-        run: |
-          ldconfig -p | grep -F 'libopenblas.so.0' > /dev/null
 
       - name: Install Vulkan SDK (Windows x64)
         if: contains(inputs.platform, 'windows') && !contains(inputs.target, 'aarch64')
@@ -426,7 +419,7 @@ jobs:
           test -n "$APP" && test -x "$APP/Contents/MacOS/grain-recall-mcp"
           codesign --verify --deep --strict "$APP"
           # Extract every @rpath lib the binary needs
-          otool -L "$APP/Contents/MacOS/handy" | awk '$1 ~ /^@rpath\// { print $1 }' | while read -r dep; do
+          otool -L "$APP/Contents/MacOS/grain" | awk '$1 ~ /^@rpath\// { print $1 }' | while read -r dep; do
             libname=$(basename "$dep")
             if [ ! -f "$APP/Contents/Frameworks/$libname" ]; then
               echo "MISSING: $libname not found in Frameworks/"
@@ -509,7 +502,7 @@ jobs:
               dpkg-deb -x "$deb" "$unpacked"
               devices="$(env -u LD_LIBRARY_PATH XDG_CONFIG_HOME="$unpacked/config" \
                 XDG_DATA_HOME="$unpacked/data" timeout 30s xvfb-run -a \
-                "$unpacked/usr/bin/handy" --list-devices)"
+                "$unpacked/usr/bin/grain" --list-devices)"
               printf '%s\n' "$devices"
               grep -iF 'kind=cpu' <<< "$devices" > /dev/null
             )
