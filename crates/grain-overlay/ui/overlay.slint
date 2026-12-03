@@ -165,7 +165,7 @@ export component OverlayWindow inherits Window {
     in property <string> work-label: "Transcribing...";
     in property <string> timer-text: "0:00";
 
-    // --- Live preview text (per-word smooth fade-in, no cursor) --------------
+    // --- Live preview text (words appear as they arrive, no cursor) ----------
     in property <bool> live-open: false;
     in property <[LiveWord]> live-words: [];
     in property <length> live-content-h: 0px;
@@ -331,8 +331,8 @@ export component OverlayWindow inherits Window {
             animate height { duration: 440ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
             animate opacity { duration: 280ms; delay: 60ms; easing: ease-out; }
 
-            // Each word is drawn once at its wrapped coordinate with its own smooth
-            // fade-in opacity driven from Rust. No cursor/caret is shown.
+            // Each word is drawn once at its wrapped coordinate, shown as soon as
+            // Rust lays it out. No cursor/caret is shown.
             for word in root.live-words: Text {
                 x: 14px + word.x;
                 y: root.live-pad-top - scroll-y + word.y;

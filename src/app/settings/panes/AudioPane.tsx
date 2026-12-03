@@ -30,16 +30,20 @@ export function AudioPane() {
         <MuteWhileRecording descriptionMode="tooltip" grouped />
       </SettingsGroup>
 
+      {/* One output for every sound Grain plays, so it is not gated on the
+          feedback chimes being on. */}
+      <SettingsGroup
+        title={t("ui2.settings.groups.output")}
+        info={t("ui2.settings.groups.outputInfo")}
+      >
+        <OutputDeviceSelector descriptionMode="tooltip" grouped />
+      </SettingsGroup>
+
       <SettingsGroup
         title={t("ui2.settings.groups.feedback")}
         info={t("ui2.settings.groups.feedbackInfo")}
       >
         <AudioFeedback descriptionMode="tooltip" grouped />
-        <OutputDeviceSelector
-          descriptionMode="tooltip"
-          grouped
-          disabled={!audioFeedbackEnabled}
-        />
         <VolumeSlider disabled={!audioFeedbackEnabled} />
       </SettingsGroup>
     </div>

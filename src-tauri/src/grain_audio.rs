@@ -44,6 +44,28 @@ pub(crate) fn output_device(device_id: Option<&str>) -> Result<rodio::cpal::Devi
     }
 }
 
+/// The app-wide output picked in Settings → Audio (Handy's
+/// `selected_output_device`, a device name; `None` or "Default" follows the
+/// system default). Feedback sounds read it in Handy's player; Grain's talk-back
+/// reads it here so every sound the app makes plays on the same device.
+pub(crate) fn chosen_output_name(app: &tauri::AppHandle) -> Option<String> {
+    crate::settings::get_settings(app)
+        .selected_output_device
+        .filter(|name| name != "Default")
+}
+
+/// The output named `name`, matched the way Handy's feedback player matches it.
+pub(crate) fn named_output_device(name: &str) -> Result<rodio::cpal::Device, String> {
+    use rodio::cpal::traits::HostTrait;
+    crate::audio_toolkit::get_cpal_host()
+        .output_devices()
+        .map_err(|e| format!("Could not list audio outputs: {e}"))?
+        .find(|device| {
+            crate::audio_toolkit::audio::output_device_name(device).as_deref() == Some(name)
+        })
+        .ok_or_else(|| "The chosen audio output is not available".to_string())
+}
+
 /// Handy's capture VAD selection, shared by Grain's separate mode callers.
 pub(crate) fn capture_vad_policy(
     enabled: bool,
