@@ -36,13 +36,15 @@ pub enum McpClient {
     GeminiCli,
     Codex,
     Cursor,
+    Antigravity,
 }
 
-const CLIENTS: [McpClient; 5] = [
+const CLIENTS: [McpClient; 6] = [
     McpClient::ClaudeDesktop,
     McpClient::ClaudeCode,
-    McpClient::GeminiCli,
     McpClient::Codex,
+    McpClient::GeminiCli,
+    McpClient::Antigravity,
     McpClient::Cursor,
 ];
 
@@ -54,6 +56,7 @@ impl McpClient {
             Self::GeminiCli => "Gemini CLI",
             Self::Codex => "Codex",
             Self::Cursor => "Cursor",
+            Self::Antigravity => "Antigravity",
         }
     }
 }
@@ -165,11 +168,14 @@ impl Places {
     /// The JSON config with an `mcpServers` map, and the folder whose
     /// existence means the app is installed.
     fn json_config(&self, client: McpClient) -> Option<(PathBuf, PathBuf)> {
+        if client == McpClient::Antigravity {
+            return Some(self.antigravity_config());
+        }
         let dir = match client {
             McpClient::ClaudeDesktop => self.claude_desktop_dir(),
             McpClient::GeminiCli => self.home.join(".gemini"),
             McpClient::Cursor => self.home.join(".cursor"),
-            McpClient::ClaudeCode | McpClient::Codex => return None,
+            McpClient::ClaudeCode | McpClient::Codex | McpClient::Antigravity => return None,
         };
         let file = match client {
             McpClient::ClaudeDesktop => "claude_desktop_config.json",
@@ -177,6 +183,24 @@ impl Places {
             _ => "mcp.json",
         };
         Some((dir.join(file), dir))
+    }
+
+    /// Antigravity's `mcpServers` file. Its docs now put it in
+    /// `~/.gemini/config/`; older installs read `~/.gemini/antigravity/`. An
+    /// existing file wins, so Grain edits the one the app already uses. The
+    /// app's own `~/.gemini/antigravity` folder means it is installed (Gemini
+    /// CLI shares `~/.gemini`, so that alone proves nothing).
+    fn antigravity_config(&self) -> (PathBuf, PathBuf) {
+        let gemini = self.home.join(".gemini");
+        let installed = gemini.join("antigravity");
+        let current = gemini.join("config").join("mcp_config.json");
+        let legacy = installed.join("mcp_config.json");
+        let file = if !current.is_file() && legacy.is_file() {
+            legacy
+        } else {
+            current
+        };
+        (file, installed)
     }
 
     fn codex_config(&self) -> (PathBuf, PathBuf) {

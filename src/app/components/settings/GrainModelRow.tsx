@@ -117,6 +117,103 @@ export function GrainModelProgressBar({
   );
 }
 
+function Glyph({ name }: { name: string }) {
+  return (
+    <svg className="icon sm" aria-hidden="true">
+      <use href={`#i-${name}`} />
+    </svg>
+  );
+}
+
+/** A Grain model as a quiet badge for a settings group's header corner: once
+ * a model is on disk it is a one-time fact, not a row to read every visit.
+ * Shows the size with a small delete, live progress with cancel, or a compact
+ * Download when it is missing. */
+export function GrainModelBadge({
+  label,
+  state,
+  onDeleted,
+}: {
+  label: string;
+  state: GrainModelState;
+  onDeleted?: () => void;
+}) {
+  const { t } = useTranslation();
+  const { status, error, percent, download, cancel, remove } = state;
+  const [busy, setBusy] = useState(false);
+  if (!status) return null;
+
+  const act = async (
+    action: () => Promise<GrainModelStatus | null>,
+    after?: () => void,
+  ) => {
+    setBusy(true);
+    try {
+      if (await action()) after?.();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (status.downloading) {
+    const text = t("ui2.settings.grainModel.downloading", { percent });
+    return (
+      <div className="model-badge" title={text}>
+        <span className="model-badge-label">{label}</span>
+        <GrainModelProgressBar percent={percent} label={text} />
+        <span className="model-badge-meta tabular-nums">{percent}%</span>
+        <button
+          type="button"
+          className="model-badge-action"
+          aria-label={t("ui2.settings.grainModel.cancel")}
+          title={t("ui2.settings.grainModel.cancel")}
+          onClick={() => void cancel()}
+        >
+          <Glyph name="close" />
+        </button>
+      </div>
+    );
+  }
+
+  if (status.installed) {
+    const deleteLabel = t("ui2.settings.grainModel.deleteNamed", { label });
+    return (
+      <div className="model-badge" title={error ?? undefined}>
+        <span className="model-badge-label">{label}</span>
+        <span className="model-badge-meta">{size(status.disk_bytes)}</span>
+        <button
+          type="button"
+          className="model-badge-action is-danger"
+          aria-label={deleteLabel}
+          title={deleteLabel}
+          disabled={busy}
+          onClick={() => void act(remove, onDeleted)}
+        >
+          <Glyph name="trash" />
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="model-badge" title={error ?? undefined}>
+      <span className="model-badge-label">{label}</span>
+      <button
+        type="button"
+        className="model-badge-download"
+        disabled={busy}
+        onClick={() => void act(download)}
+      >
+        {error
+          ? t("ui2.settings.grainModel.retry")
+          : t("ui2.settings.grainModel.downloadSized", {
+              size: size(status.total),
+            })}
+      </button>
+    </div>
+  );
+}
+
 /** One settings row for a Grain model: its size and state, with Download,
  * Cancel or Delete. */
 export function GrainModelRow({

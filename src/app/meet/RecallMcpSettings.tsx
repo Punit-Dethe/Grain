@@ -10,6 +10,7 @@ import { Button } from "../components/ui/Button";
 import { SettingContainer } from "../components/ui/SettingContainer";
 import { SettingsGroup } from "../components/ui/SettingsGroup";
 import { ToggleSwitch } from "../components/ui/ToggleSwitch";
+import { AppMark } from "./AppMark";
 
 type Busy = "switch" | McpClient | null;
 
@@ -78,6 +79,13 @@ export function RecallMcpSettings() {
 
   const enabled = status?.enabled ?? false;
   const missingServer = status !== null && status.server_path === null;
+  const clients = status?.clients ?? [];
+  // Apps on this computer get a row each, connected ones first; the rest fold
+  // into one quiet line so the list stays about what you can actually use.
+  const present = clients
+    .filter((client) => client.state !== "not_installed")
+    .sort((a, b) => stateOrder(a.state) - stateOrder(b.state));
+  const absent = clients.filter((client) => client.state === "not_installed");
 
   return (
     <div className="meet-settings-group">
@@ -88,7 +96,7 @@ export function RecallMcpSettings() {
         <ToggleSwitch
           label={t("ui2.meet.settings.mcp.enable")}
           description={t("ui2.meet.settings.mcp.enableDescription")}
-          descriptionMode="inline"
+          descriptionMode="tooltip"
           grouped
           checked={enabled}
           disabled={status === null}
@@ -98,7 +106,7 @@ export function RecallMcpSettings() {
           }
         />
         {enabled &&
-          status?.clients.map((client) => (
+          present.map((client) => (
             <ClientRow
               key={client.client}
               client={client}
@@ -116,11 +124,25 @@ export function RecallMcpSettings() {
               }
             />
           ))}
+        {enabled && absent.length > 0 && (
+          <div className="meet-mcp-missing">
+            <span className="meet-mcp-missing-marks" aria-hidden="true">
+              {absent.map((client) => (
+                <AppMark key={client.client} client={client.client} />
+              ))}
+            </span>
+            <span>
+              {t("ui2.meet.settings.mcp.notFound", {
+                apps: absent.map((client) => client.name).join(", "),
+              })}
+            </span>
+          </div>
+        )}
         {enabled && (
           <SettingContainer
             title={t("ui2.meet.settings.mcp.other")}
             description={t("ui2.meet.settings.mcp.otherDescription")}
-            descriptionMode="inline"
+            descriptionMode="tooltip"
             grouped
           >
             <Button
@@ -172,13 +194,16 @@ function ClientRow({
   const { t } = useTranslation();
   const state = client.state;
   return (
-    <SettingContainer
-      title={client.name}
-      description={t(`ui2.meet.settings.mcp.state.${state}`)}
-      descriptionMode="inline"
-      grouped
-      disabled={state === "not_installed"}
-    >
+    <div className="setting-row meet-mcp-app">
+      <AppMark client={client.client} />
+      <div className="meet-mcp-app-text">
+        <div className="meet-mcp-app-name">{client.name}</div>
+        <div
+          className={`meet-mcp-app-state${state === "connected" ? " is-connected" : ""}`}
+        >
+          {t(`ui2.meet.settings.mcp.state.${state}`)}
+        </div>
+      </div>
       <div className="meet-mcp-actions">
         {state === "needs_update" && (
           <Button
@@ -215,6 +240,19 @@ function ClientRow({
           </Button>
         )}
       </div>
-    </SettingContainer>
+    </div>
   );
+}
+
+function stateOrder(state: McpClientStatus["state"]): number {
+  switch (state) {
+    case "connected":
+      return 0;
+    case "needs_update":
+      return 1;
+    case "not_connected":
+      return 2;
+    default:
+      return 3;
+  }
 }

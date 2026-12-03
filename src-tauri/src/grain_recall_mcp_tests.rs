@@ -129,6 +129,7 @@ fn clients_are_not_installed_until_their_folder_exists() {
         McpClient::GeminiCli,
         McpClient::Cursor,
         McpClient::Codex,
+        McpClient::Antigravity,
     ] {
         assert_eq!(
             client_status(&p, client, &launch()).state,
@@ -145,6 +146,37 @@ fn clients_are_not_installed_until_their_folder_exists() {
         McpClientState::Connected
     );
     assert!(disconnect(&p, McpClient::GeminiCli).unwrap());
+}
+
+#[test]
+fn antigravity_uses_the_file_it_already_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = places(dir.path());
+    let gemini = p.home.join(".gemini");
+    // Gemini CLI's folder alone does not mean Antigravity is installed.
+    fs::create_dir_all(&gemini).unwrap();
+    assert_eq!(
+        client_status(&p, McpClient::Antigravity, &launch()).state,
+        McpClientState::NotInstalled
+    );
+    fs::create_dir_all(gemini.join("antigravity")).unwrap();
+    let current = gemini.join("config").join("mcp_config.json");
+    let legacy = gemini.join("antigravity").join("mcp_config.json");
+    // Fresh install: the documented location.
+    assert_eq!(p.antigravity_config().0, current);
+    // Only the old file exists: edit that one.
+    fs::write(&legacy, "{}").unwrap();
+    assert_eq!(p.antigravity_config().0, legacy);
+    connect(&p, McpClient::Antigravity, &launch()).unwrap();
+    assert_eq!(
+        client_status(&p, McpClient::Antigravity, &launch()).state,
+        McpClientState::Connected
+    );
+    assert!(!current.exists());
+    // Both exist: the documented one wins.
+    fs::create_dir_all(current.parent().unwrap()).unwrap();
+    fs::write(&current, "{}").unwrap();
+    assert_eq!(p.antigravity_config().0, current);
 }
 
 #[test]

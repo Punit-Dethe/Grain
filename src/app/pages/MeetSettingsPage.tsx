@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import {
+  GrainModelBadge,
   GrainModelRow,
   useGrainModel,
 } from "../components/settings/GrainModelRow";
@@ -29,6 +30,8 @@ export function MeetSettingsPage() {
   const autoTitle = getSetting("meet_auto_title") ?? false;
   const autoTranscribe = getSetting("meet_auto_transcribe") ?? false;
   const speakerModel = useGrainModel("SpeakerDetection");
+  const needsSpeakerModel =
+    speakerModel.status !== null && !speakerModel.status.installed;
 
   return (
     <section className="page active" data-page-panel="meet">
@@ -57,36 +60,67 @@ export function MeetSettingsPage() {
         )}
 
         <div className="meet-settings-groups">
-          <SettingsGroup>
-            <ToggleSwitch
-              label={t("ui2.meet.settings.autoTranscribe")}
-              description={t("ui2.meet.settings.autoTranscribeDescription")}
-              grouped
-              checked={autoTranscribe}
-              isUpdating={isUpdating("meet_auto_transcribe")}
-              onChange={(value) => updateSetting("meet_auto_transcribe", value)}
-            />
-            <ToggleSwitch
-              label={t("ui2.meet.settings.autoSummary")}
-              description={t("ui2.meet.settings.autoSummaryDescription")}
-              grouped
-              checked={autoSummary}
-              isUpdating={isUpdating("meet_auto_summary")}
-              onChange={(value) => updateSetting("meet_auto_summary", value)}
-            />
-            <ToggleSwitch
-              label={t("ui2.meet.settings.autoTitle")}
-              description={t("ui2.meet.settings.autoTitleDescription")}
-              grouped
-              checked={autoTitle}
-              isUpdating={isUpdating("meet_auto_title")}
-              onChange={(value) => updateSetting("meet_auto_title", value)}
-            />
-            <GrainModelRow
-              title={t("ui2.meet.settings.speakerModel")}
-              state={speakerModel}
-            />
-          </SettingsGroup>
+          {/* The speaker model comes first while it is missing: it is the one
+              step everything else leans on. Once it is on disk it shrinks to a
+              badge in the corner of the next group. */}
+          {needsSpeakerModel && (
+            <div className="meet-settings-group">
+              <SettingsGroup
+                title={t("ui2.meet.settings.speakerGroup")}
+                info={t("ui2.meet.settings.speakerGroupInfo")}
+              >
+                <GrainModelRow
+                  title={t("ui2.meet.settings.speakerModel")}
+                  state={speakerModel}
+                />
+              </SettingsGroup>
+            </div>
+          )}
+
+          <div className="meet-settings-group">
+            <SettingsGroup
+              title={t("ui2.meet.settings.afterGroup")}
+              trailing={
+                needsSpeakerModel ? undefined : (
+                  <GrainModelBadge
+                    label={t("ui2.meet.settings.speakerModel")}
+                    state={speakerModel}
+                  />
+                )
+              }
+            >
+              <ToggleSwitch
+                label={t("ui2.meet.settings.autoTranscribe")}
+                description={t("ui2.meet.settings.autoTranscribeDescription")}
+                descriptionMode="tooltip"
+                grouped
+                checked={autoTranscribe}
+                isUpdating={isUpdating("meet_auto_transcribe")}
+                onChange={(value) =>
+                  updateSetting("meet_auto_transcribe", value)
+                }
+              />
+              <ToggleSwitch
+                label={t("ui2.meet.settings.autoSummary")}
+                description={t("ui2.meet.settings.autoSummaryDescription")}
+                descriptionMode="tooltip"
+                grouped
+                checked={autoSummary}
+                isUpdating={isUpdating("meet_auto_summary")}
+                onChange={(value) => updateSetting("meet_auto_summary", value)}
+              />
+              <ToggleSwitch
+                label={t("ui2.meet.settings.autoTitle")}
+                description={t("ui2.meet.settings.autoTitleDescription")}
+                descriptionMode="tooltip"
+                grouped
+                checked={autoTitle}
+                isUpdating={isUpdating("meet_auto_title")}
+                onChange={(value) => updateSetting("meet_auto_title", value)}
+              />
+            </SettingsGroup>
+          </div>
+
           <RecallMcpSettings />
         </div>
       </div>

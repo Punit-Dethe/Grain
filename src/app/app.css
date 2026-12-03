@@ -5722,6 +5722,92 @@ html[data-theme="light"] .dropdown-compact-menu {
   transition: transform 0.2s linear;
 }
 
+/* A model as a quiet fact in a settings group's header corner (see
+   GrainModelBadge): label, size or progress, one small action. */
+.model-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.model-badge .grain-model-progress {
+  width: 64px;
+}
+
+.model-badge-label {
+  color: var(--text-2);
+}
+
+.model-badge-meta {
+  color: var(--text-3);
+}
+
+.model-badge-action {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: var(--text-3);
+  background: transparent;
+  cursor: pointer;
+  transition:
+    color 0.15s ease,
+    background-color 0.15s ease;
+}
+
+.model-badge-action .icon.sm {
+  width: 14px;
+  height: 14px;
+}
+
+.model-badge-action:hover:not(:disabled) {
+  color: var(--text-1);
+  background: var(--accent-soft-hover);
+}
+
+.model-badge-action.is-danger:hover:not(:disabled) {
+  color: var(--danger);
+}
+
+.model-badge-action:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.model-badge-action:focus-visible,
+.model-badge-download:focus-visible {
+  outline: 2px solid var(--text-2);
+  outline-offset: 1px;
+}
+
+.model-badge-download {
+  padding: 5px 9px;
+  border: 1px solid var(--accent-soft-hover);
+  border-radius: 999px;
+  font: inherit;
+  color: var(--text-1);
+  background: var(--accent-soft);
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.model-badge-download:hover:not(:disabled) {
+  background: var(--accent-soft-hover);
+}
+
+.model-badge-download:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .meet-inline-error {
   margin: 8px 0 0;
   color: var(--meet-error-ink);
@@ -6829,6 +6915,90 @@ html[data-theme="light"] .meet-info-card {
 
 .meet-settings-group {
   margin-block-start: 28px;
+}
+
+.meet-settings-group:first-child {
+  margin-block-start: 0;
+}
+
+/* One AI app: its mark, name and state, then its action. */
+.meet-mcp-app {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+}
+
+.meet-mcp-app-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.meet-mcp-app-name {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-1);
+}
+
+.meet-mcp-app-state {
+  margin-block-start: 2px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-3);
+}
+
+.meet-mcp-app-state.is-connected {
+  color: var(--text-2);
+}
+
+.meet-mcp-app-state.is-connected::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-inline-end: 6px;
+  border-radius: 999px;
+  background: #3fae6a;
+  vertical-align: 1px;
+}
+
+/* Apps that are not on this computer, folded into one quiet line. */
+.meet-mcp-missing {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.meet-mcp-missing-marks {
+  display: flex;
+  gap: 4px;
+  opacity: 0.55;
+  filter: grayscale(1);
+}
+
+.meet-mcp-missing-marks .app-mark {
+  width: 16px;
+  height: 16px;
+}
+
+.app-mark {
+  flex: 0 0 auto;
+  display: block;
+}
+
+.app-mark-tile {
+  fill: var(--text-1);
+}
+
+.app-mark-ink {
+  stroke: var(--bg-0);
+}
+
+.app-mark-fill {
+  fill: var(--bg-0);
 }
 
 .meet-settings-note {

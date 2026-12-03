@@ -7,12 +7,12 @@ import { useSettings } from "../../../hooks/useSettings";
 import { ToggleSwitch } from "../../ui/ToggleSwitch";
 import { SettingsGroup } from "../../ui/SettingsGroup";
 import { ShortcutInput } from "../ShortcutInput";
-import { GrainModelRow, useGrainModel } from "../GrainModelRow";
+import { GrainModelBadge, useGrainModel } from "../GrainModelRow";
 
-/** The talk-back voice model: shown while talk-back is on, and whenever it is
- * downloaded or downloading (so it can be deleted with talk-back off).
- * Deleting it turns talk-back off. */
-function VoiceModelRow({ talkBack }: { talkBack: boolean }) {
+/** The talk-back voice model as a badge in the Spoken replies header: shown
+ * while talk-back is on, and whenever it is on disk or downloading (so it can
+ * be deleted with talk-back off). Deleting it turns talk-back off. */
+function VoiceModelBadge({ talkBack }: { talkBack: boolean }) {
   const { t } = useTranslation();
   const { updateSetting } = useSettings();
   const state = useGrainModel("TalkBackVoice");
@@ -20,8 +20,8 @@ function VoiceModelRow({ talkBack }: { talkBack: boolean }) {
   if (!status) return null;
   if (!talkBack && !status.installed && !status.downloading) return null;
   return (
-    <GrainModelRow
-      title={t("ui2.settings.agent.voiceModel")}
+    <GrainModelBadge
+      label={t("ui2.settings.agent.voiceModel")}
       state={state}
       onDeleted={() => {
         if (talkBack) void updateSetting("agent_talk_back", false);
@@ -78,34 +78,50 @@ export function AgentSection() {
   const dynamicUi = getSetting("agent_dynamic_ui") ?? true;
   const polishedUi = getSetting("agent_polished_ui") ?? true;
 
+  // Three groups, each about one thing: summoning the Agent, hearing its
+  // replies, and how its replies look. The voice model is a one-time download,
+  // so it lives as a badge in the Spoken replies header, not as a row.
   return (
-    <SettingsGroup title={t("ui2.settings.agent.group")}>
-      <ToggleSwitch
-        label={t("ui2.settings.agent.enabled")}
-        description={t("ui2.settings.agent.enabledDescription")}
-        grouped
-        checked={enabled}
-        isUpdating={isUpdating("agent_enabled")}
-        onChange={(value) => updateSetting("agent_enabled", value)}
-      />
+    <>
+      <SettingsGroup
+        title={t("ui2.settings.agent.group")}
+        info={t("ui2.settings.agent.groupInfo")}
+      >
+        <ToggleSwitch
+          label={t("ui2.settings.agent.enabled")}
+          description={t("ui2.settings.agent.enabledDescription")}
+          descriptionMode="tooltip"
+          grouped
+          checked={enabled}
+          isUpdating={isUpdating("agent_enabled")}
+          onChange={(value) => updateSetting("agent_enabled", value)}
+        />
+        {enabled && (
+          <>
+            <ShortcutInput
+              shortcutId="summon_agent"
+              grouped
+              descriptionMode="tooltip"
+            />
+            <ToggleSwitch
+              label={t("ui2.settings.agent.screenImage")}
+              description={t("ui2.settings.agent.screenImageDescription")}
+              descriptionMode="tooltip"
+              grouped
+              checked={screenImage}
+              isUpdating={isUpdating("agent_screen_image")}
+              onChange={(v) => updateSetting("agent_screen_image", v)}
+            />
+          </>
+        )}
+      </SettingsGroup>
+
       {enabled && (
-        <>
-          <ShortcutInput
-            shortcutId="summon_agent"
-            grouped
-            descriptionMode="tooltip"
-          />
-
-          <ToggleSwitch
-            label={t("ui2.settings.agent.screenImage")}
-            description={t("ui2.settings.agent.screenImageDescription")}
-            descriptionMode="tooltip"
-            grouped
-            checked={screenImage}
-            isUpdating={isUpdating("agent_screen_image")}
-            onChange={(v) => updateSetting("agent_screen_image", v)}
-          />
-
+        <SettingsGroup
+          title={t("ui2.settings.agent.spokenGroup")}
+          info={t("ui2.settings.agent.spokenGroupInfo")}
+          trailing={<VoiceModelBadge talkBack={talkBack} />}
+        >
           <ToggleSwitch
             label={t("ui2.settings.agent.talkBack")}
             description={t("ui2.settings.agent.talkBackDescription")}
@@ -115,11 +131,7 @@ export function AgentSection() {
             isUpdating={isUpdating("agent_talk_back")}
             onChange={(v) => updateSetting("agent_talk_back", v)}
           />
-
-          <VoiceModelRow talkBack={talkBack} />
-
           {talkBack && <VoicePicker />}
-
           {talkBack && (
             <ToggleSwitch
               label={t("ui2.settings.agent.compactVoice")}
@@ -131,7 +143,14 @@ export function AgentSection() {
               onChange={(v) => updateSetting("agent_compact_voice", v)}
             />
           )}
+        </SettingsGroup>
+      )}
 
+      {enabled && (
+        <SettingsGroup
+          title={t("ui2.settings.agent.viewsGroup")}
+          info={t("ui2.settings.agent.viewsGroupInfo")}
+        >
           <ToggleSwitch
             label={t("ui2.settings.agent.dynamicUi")}
             description={t("ui2.settings.agent.dynamicUiDescription")}
@@ -141,7 +160,6 @@ export function AgentSection() {
             isUpdating={isUpdating("agent_dynamic_ui")}
             onChange={(v) => updateSetting("agent_dynamic_ui", v)}
           />
-
           {dynamicUi && (
             <ToggleSwitch
               label={t("ui2.settings.agent.polishedUi")}
@@ -153,8 +171,8 @@ export function AgentSection() {
               onChange={(v) => updateSetting("agent_polished_ui", v)}
             />
           )}
-        </>
+        </SettingsGroup>
       )}
-    </SettingsGroup>
+    </>
   );
 }

@@ -3055,7 +3055,7 @@ export type LogLevel = "trace" | "debug" | "info" | "warn" | "error"
  * A route is waiting: call `take_main_window_route`.
  */
 export type MainWindowRoute = null
-export type McpClient = "claude_desktop" | "claude_code" | "gemini_cli" | "codex" | "cursor"
+export type McpClient = "claude_desktop" | "claude_code" | "gemini_cli" | "codex" | "cursor" | "antigravity"
 export type McpClientState = 
 /**
  * The app does not seem to be installed for this user.
