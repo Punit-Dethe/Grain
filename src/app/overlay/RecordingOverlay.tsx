@@ -15,6 +15,7 @@ import {
   type OverlayPresentation,
   type StreamTextEvent,
 } from "@/bindings";
+import grainPillMark from "@/branding/grain-pill-mark.png";
 import { CaptureWaveform } from "./CaptureWaveform";
 import { useTranslation } from "react-i18next";
 import i18n from "@/i18n";
@@ -523,8 +524,8 @@ export function RecordingOverlay() {
     <div className="sbase">
       {(presentation.app_icon_enabled || showTimer) && (
         <div className="sbase-l">
-          {presentation.app_icon_enabled && presentation.icon ? (
-            <img src={presentation.icon} alt="" />
+          {presentation.app_icon_enabled ? (
+            <img src={presentation.icon ?? grainPillMark} alt="" />
           ) : (
             <GrainDotMatrix ready={presentation.ready} />
           )}

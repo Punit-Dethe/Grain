@@ -365,7 +365,7 @@ export component OverlayWindow inherits Window {
             height: 40px;
             background: transparent;
 
-            // Left slot: spinner (working), app icon (when available), or pulsing status dot.
+            // Left slot: spinner, app icon with Grain fallback, or status dot.
             // Smoothly fades in when expanding from a no-icon compact pill to live preview.
             Rectangle {
                 x: 10px;
@@ -383,14 +383,14 @@ export component OverlayWindow inherits Window {
                     phase: root.spinner-phase;
                 }
 
-                if !root.working && root.show-app-icon && root.has-app-icon: Image {
+                if !root.working && root.show-app-icon: Image {
                     width: 18px;
                     height: 18px;
-                    source: root.app-icon;
+                    source: root.has-app-icon ? root.app-icon : @image-url("../../../src/app/branding/grain-pill-mark.png");
                     image-fit: contain;
                 }
 
-                if !root.working && !(root.show-app-icon && root.has-app-icon): Rectangle {
+                if !root.working && !root.show-app-icon: Rectangle {
                     width: 18px;
                     height: 18px;
                     background: transparent;
