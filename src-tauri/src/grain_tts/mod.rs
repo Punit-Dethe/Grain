@@ -51,9 +51,10 @@ fn chosen_voice(app: &AppHandle, dir: &Path) -> &'static str {
     }
 }
 
-/// Where speech plays: the chosen output, or `None` for the system default.
+/// Where speech plays: the app-wide output from Settings → Audio, or `None`
+/// for the system default.
 fn chosen_output(app: &AppHandle) -> Option<String> {
-    crate::settings::get_settings(app).agent_voice_output
+    crate::grain_audio::chosen_output_name(app)
 }
 
 static FETCHING_VOICE: AtomicBool = AtomicBool::new(false);
@@ -485,7 +486,7 @@ impl Speaker {
     fn open(output: Option<&str>, rate: u32) -> Result<Self, String> {
         use rodio::cpal::ErrorKind;
         let device = match output {
-            Some(id) => crate::grain_audio::output_device(Some(id)).or_else(|e| {
+            Some(name) => crate::grain_audio::named_output_device(name).or_else(|e| {
                 warn!("[GRAIN] talk-back: {e}; using the default output");
                 crate::grain_audio::output_device(None)
             }),
