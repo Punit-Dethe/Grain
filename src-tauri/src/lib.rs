@@ -34,6 +34,7 @@ mod chinese_script;
 pub mod cli;
 #[path = "handy/clipboard.rs"]
 mod clipboard;
+mod clipboard_marker; // [GRAIN] Slipstream clipboard marker v1 (dictation + transient clipboard formats)
 #[path = "handy/commands/mod.rs"]
 mod commands;
 mod context_bias; // [GRAIN] budgeted whisper decoder-prefix hotwords

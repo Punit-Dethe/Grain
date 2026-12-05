@@ -60,6 +60,50 @@ fn write_text_to_clipboard(app_handle: &AppHandle, text: &str) -> Result<(), Str
         .map_err(|e| format!("Failed to write to clipboard: {}", e))
 }
 
+// [GRAIN] Write a finished dictation together with the Slipstream v1 marker in
+// a single OS clipboard transaction; fall back to plain text only on error.
+fn write_dictation_to_clipboard(
+    app_handle: &AppHandle,
+    text: &str,
+    meta: &crate::clipboard_marker::DictationMeta,
+) -> Result<(), String> {
+    match crate::clipboard_marker::write_dictation(text, meta) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            log::warn!(
+                "[GRAIN] dictation clipboard marker failed ({err}); falling back to plain write"
+            );
+            write_text_to_clipboard(app_handle, text)
+        }
+    }
+}
+
+// [GRAIN] Restore the user's previous clipboard with OS transient/exclusion
+// markers so clipboard managers skip it, without ever attaching the dictation marker.
+fn restore_previous_clipboard(
+    app_handle: &AppHandle,
+    previous: &crate::clipboard_marker::PreviousClipboard,
+) {
+    if let Err(err) = crate::clipboard_marker::write_transient(previous) {
+        log::warn!(
+            "[GRAIN] transient clipboard restore failed ({err}); falling back to plain restore"
+        );
+        let clipboard = app_handle.clipboard();
+        match previous {
+            crate::clipboard_marker::PreviousClipboard::Text(clipboard_content) => {
+                let _ = write_text_to_clipboard(app_handle, clipboard_content);
+            }
+            crate::clipboard_marker::PreviousClipboard::Image(image) => {
+                info!("Restoring image to clipboard");
+                let _ = clipboard.write_image(image);
+            }
+            crate::clipboard_marker::PreviousClipboard::Empty => {
+                let _ = clipboard.clear();
+            }
+        }
+    }
+}
+
 fn finish_clipboard_paste(
     paste_result: Result<(), String>,
     paste_delay_after_ms: u64,
@@ -73,22 +117,15 @@ fn finish_clipboard_paste(
 /// Pastes text using the clipboard: saves current content, writes text, sends paste keystroke, restores clipboard.
 fn paste_via_clipboard(
     text: &str,
+    dictation_meta: &crate::clipboard_marker::DictationMeta, // [GRAIN]
     app_handle: &AppHandle,
     paste_method: &PasteMethod,
     paste_delay_ms: u64,
     paste_delay_after_ms: u64,
     watch_input: bool,
 ) -> Result<Option<u32>, String> {
-    let clipboard = app_handle.clipboard();
-    let saved_text = clipboard.read_text().ok().filter(|t| !t.is_empty());
-    // Only probe for an image when there is no text to restore. Text is by far the
-    // common case, and reading an image decodes the full bitmap, so this keeps the
-    // text path exactly as cheap as it was before.
-    let saved_image = if saved_text.is_none() {
-        clipboard.read_image().ok().map(|image| image.to_owned())
-    } else {
-        None
-    };
+    // [GRAIN] Capture previous clipboard content so restore can mark it transient.
+    let previous = crate::clipboard_marker::PreviousClipboard::capture(app_handle);
 
     // Shift+Insert reads PRIMARY in many terminals and the clipboard in GUI
     // apps, so put the transcript on both. Only for Shift+Insert: Ctrl+V never
@@ -107,8 +144,8 @@ fn paste_via_clipboard(
         None
     };
 
-    // Write text to clipboard first
-    if let Err(e) = write_text_to_clipboard(app_handle, text) {
+    // [GRAIN] Write dictation text + Slipstream marker in one clipboard transaction.
+    if let Err(e) = write_dictation_to_clipboard(app_handle, text, dictation_meta) {
         #[cfg(target_os = "linux")]
         if let Some(saved) = saved_primary {
             crate::primary_selection::restore(saved);
@@ -147,19 +184,8 @@ fn paste_via_clipboard(
     // [GRAIN] Record input before the restore delay so a quick submit cancels verification.
     let input_tick = watch_input.then(crate::paste_catch::input_tick).flatten();
     finish_clipboard_paste(paste_result, paste_delay_after_ms, || {
-        // Restore original clipboard content even when key injection failed.
-        // Text takes priority so this path stays identical to the previous behavior;
-        // an image is only restored when the clipboard held no text at all, which is
-        // the case that used to silently wipe screenshots.
-        if let Some(clipboard_content) = saved_text {
-            let _ = write_text_to_clipboard(app_handle, &clipboard_content);
-        } else if let Some(image) = saved_image {
-            info!("Restoring image to clipboard");
-            let _ = clipboard.write_image(&image);
-        } else {
-            // Nothing was there to begin with — don't leave the transcription behind.
-            let _ = clipboard.clear();
-        }
+        // [GRAIN] Restore original clipboard content marked transient even when key injection failed.
+        restore_previous_clipboard(app_handle, &previous);
         #[cfg(target_os = "linux")]
         if let Some(saved) = saved_primary {
             crate::primary_selection::restore(saved);
@@ -946,12 +972,18 @@ fn paste_as_configured(
     settings: AppSettings,
     suppress_trailing_space: bool, // [GRAIN]
 ) -> Result<(), String> {
+    // [GRAIN] One Slipstream dictation identity reused across every clipboard write of this dictation.
+    let dictation_meta =
+        crate::clipboard_marker::DictationMeta::new(Some(settings.selected_language.as_str()));
+    crate::clipboard_marker::record_last_dictation(&text, &dictation_meta);
+
     // [GRAIN] Hold confirmed misses or capture a baseline for verification.
     let probe = match crate::paste_catch::prepare(
         &app_handle,
         &settings,
         &text,
         !suppress_trailing_space,
+        dictation_meta.clone(),
     ) {
         crate::paste_catch::Preparation::Passthrough => None,
         crate::paste_catch::Preparation::Held => return Ok(()),
@@ -1001,6 +1033,7 @@ fn paste_as_configured(
             if settings.reliable_paste {
                 // Runs entirely on the main thread, as it requires.
                 let (text, app) = (text.clone(), app_handle.clone());
+                let meta = dictation_meta.clone(); // [GRAIN]
                 let (auto_submit, auto_submit_key, clipboard_handling) = (
                     settings.auto_submit,
                     settings.auto_submit_key,
@@ -1009,6 +1042,7 @@ fn paste_as_configured(
                 let reliable_result = with_enigo(&app_handle, move |enigo| {
                     crate::paste_tx::try_reliable_paste(
                         &text,
+                        meta,
                         &app,
                         &paste_method,
                         enigo,
@@ -1026,6 +1060,7 @@ fn paste_as_configured(
             }
             input_tick = paste_via_clipboard(
                 &text,
+                &dictation_meta,
                 &app_handle,
                 &paste_method,
                 paste_delay_ms,
@@ -1058,9 +1093,9 @@ fn paste_as_configured(
     let verifying = probe.is_some_and(|probe| {
         crate::paste_catch::verify(&app_handle, probe, &text, copy, input_tick)
     });
-    // After pasting, optionally copy to clipboard based on settings
+    // [GRAIN] After pasting, optionally leave the dictation on clipboard with the same marker id.
     if copy && !verifying {
-        write_text_to_clipboard(&app_handle, &text)?;
+        write_dictation_to_clipboard(&app_handle, &text, &dictation_meta)?;
     }
 
     Ok(())

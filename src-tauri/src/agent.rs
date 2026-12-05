@@ -1735,12 +1735,21 @@ pub(crate) fn capture_selection_result(app: &AppHandle) -> Result<Option<String>
     // text, put it back. If there was none (empty / non-text clipboard) but our
     // synthetic copy DID land something, clear it so the capture stays invisible
     // and we never leave the selected text sitting on the user's clipboard.
+    // [GRAIN] Mark selection-capture clipboard restores as transient so clipboard managers skip them.
     match saved {
         Some(prev) => {
-            let _ = clipboard.write_text(prev);
+            if crate::clipboard_marker::write_transient_text(&prev).is_err() {
+                let _ = clipboard.write_text(prev);
+            }
         }
         None if captured.is_some() => {
-            let _ = clipboard.write_text(String::new());
+            if crate::clipboard_marker::write_transient(
+                &crate::clipboard_marker::PreviousClipboard::Empty,
+            )
+            .is_err()
+            {
+                let _ = clipboard.write_text(String::new());
+            }
         }
         None => {}
     }
