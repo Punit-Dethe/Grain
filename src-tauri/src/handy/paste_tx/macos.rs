@@ -20,7 +20,7 @@ use log::{error, info};
 use objc2::rc::Retained;
 use objc2::{define_class, msg_send, AnyThread, DefinedClass};
 use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
-use objc2_foundation::{NSArray, NSInteger, NSObject, NSString};
+use objc2_foundation::{NSArray, NSData, NSInteger, NSObject, NSString};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
@@ -42,6 +42,7 @@ const CONCEALMENT_TYPES: [&str; 3] = [
 pub struct ProviderIvars {
     state: Arc<Mutex<TxState>>,
     text: String,
+    marker_payload: Vec<u8>, // [GRAIN]
 }
 
 define_class!(
@@ -60,6 +61,14 @@ define_class!(
             let ivars = self.ivars();
             // SAFETY: NSPasteboardTypeString is a read-only framework static.
             let is_text = unsafe { data_type.isEqualToString(NSPasteboardTypeString) };
+            // [GRAIN] Serve Slipstream dictation marker bytes without counting as a text receipt.
+            let is_dictation_marker =
+                data_type.isEqualToString(&NSString::from_str(crate::clipboard_marker::MAC_DICTATION_TYPE));
+            if is_dictation_marker {
+                let data = NSData::with_bytes(&ivars.marker_payload);
+                let _ = pasteboard.setData_forType(Some(&data), data_type);
+                return;
+            }
             // Only a text read counts as a receipt: a request for one of the
             // concealment marker types is a clipboard manager inspecting the
             // markers, not the paste target reading the transcript.
@@ -87,16 +96,20 @@ define_class!(
 );
 
 impl HandyPasteProvider {
-    fn new(state: Arc<Mutex<TxState>>, text: String) -> Retained<Self> {
-        let this = Self::alloc().set_ivars(ProviderIvars { state, text });
+    fn new(state: Arc<Mutex<TxState>>, text: String, marker_payload: Vec<u8>) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(ProviderIvars {
+            state,
+            text,
+            marker_payload,
+        });
         unsafe { msg_send![super(this), init] }
     }
 }
 
 struct MacPending {
     state: Arc<Mutex<TxState>>,
-    saved_text: Option<String>,
-    saved_image: Option<tauri::image::Image<'static>>,
+    saved: crate::clipboard_marker::PreviousClipboard, // [GRAIN]
+    meta: crate::clipboard_marker::DictationMeta,      // [GRAIN]
     change_count: NSInteger,
     provider: Option<Retained<HandyPasteProvider>>,
     auto_submit: bool,
@@ -159,19 +172,26 @@ fn settle(
     if !still_ours {
         info!("[reliable-paste] clipboard changed externally; leaving it untouched");
     } else if p.preserve_transcript {
-        // The user asked for the transcript to stay on the clipboard: replace
-        // the concealed promise with plain text so clipboard managers record
-        // it and it survives this app exiting.
-        let _ = app_handle.clipboard().write_text(&p.transcript);
-        info!("[reliable-paste] left transcript on clipboard as plain text");
+        // [GRAIN] Leave the transcript on the pasteboard with the same Slipstream marker id.
+        if crate::clipboard_marker::write_dictation(&p.transcript, &p.meta).is_err() {
+            let _ = app_handle.clipboard().write_text(&p.transcript);
+        }
+        info!("[reliable-paste] left transcript on clipboard");
     } else {
-        let clipboard = app_handle.clipboard();
-        if let Some(text) = &p.saved_text {
-            let _ = clipboard.write_text(text);
-        } else if let Some(image) = &p.saved_image {
-            let _ = clipboard.write_image(image);
-        } else {
-            let _ = clipboard.clear();
+        // [GRAIN] Restore previous clipboard marked transient (org.nspasteboard.TransientType).
+        if crate::clipboard_marker::write_transient(&p.saved).is_err() {
+            let clipboard = app_handle.clipboard();
+            match &p.saved {
+                crate::clipboard_marker::PreviousClipboard::Text(text) => {
+                    let _ = clipboard.write_text(text);
+                }
+                crate::clipboard_marker::PreviousClipboard::Image(image) => {
+                    let _ = clipboard.write_image(image);
+                }
+                crate::clipboard_marker::PreviousClipboard::Empty => {
+                    let _ = clipboard.clear();
+                }
+            }
         }
         info!("[reliable-paste] restored previous clipboard");
     }
@@ -255,6 +275,7 @@ fn spawn_waiter(pending: Arc<Mutex<MacPending>>, app_handle: AppHandle) {
 
 pub(super) fn run(
     text: &str,
+    meta: crate::clipboard_marker::DictationMeta, // [GRAIN]
     app_handle: &AppHandle,
     paste_method: &PasteMethod,
     enigo: &mut enigo::Enigo,
@@ -266,22 +287,17 @@ pub(super) fn run(
     // user's original clipboard, not the previous transcript.
     flush_pending(app_handle, enigo);
 
-    let clipboard = app_handle.clipboard();
-    let saved_text = clipboard.read_text().ok().filter(|t| !t.is_empty());
-    // Only probe for an image when there is no text; reading an image decodes
-    // the full bitmap (mirrors the legacy path).
-    let saved_image = if saved_text.is_none() {
-        clipboard.read_image().ok().map(|image| image.to_owned())
-    } else {
-        None
-    };
+    let saved = crate::clipboard_marker::PreviousClipboard::capture(app_handle);
+    let marker_payload = meta.encode_payload()?;
 
     let state = Arc::new(Mutex::new(TxState::new()));
-    let provider = HandyPasteProvider::new(state.clone(), text.to_string());
+    let provider = HandyPasteProvider::new(state.clone(), text.to_string(), marker_payload);
     let pasteboard = NSPasteboard::generalPasteboard();
 
-    let mut types: Vec<Retained<NSString>> = Vec::with_capacity(1 + CONCEALMENT_TYPES.len());
+    let mut types: Vec<Retained<NSString>> = Vec::with_capacity(2 + CONCEALMENT_TYPES.len());
     types.push(NSString::from_str("public.utf8-plain-text"));
+    // [GRAIN] Offer the Slipstream dictation marker on the same pasteboard transaction.
+    types.push(NSString::from_str(crate::clipboard_marker::MAC_DICTATION_TYPE));
     for t in CONCEALMENT_TYPES {
         types.push(NSString::from_str(t));
     }
@@ -317,8 +333,8 @@ pub(super) fn run(
 
     let pending = Arc::new(Mutex::new(MacPending {
         state,
-        saved_text,
-        saved_image,
+        saved,
+        meta,
         change_count,
         provider: Some(provider),
         auto_submit,

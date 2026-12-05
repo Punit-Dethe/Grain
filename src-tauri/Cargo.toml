@@ -260,6 +260,9 @@ objc2-service-management = "0.3.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 # PRIMARY selection access for Shift+Insert paste (already in the tree via the clipboard plugin).
 arboard = { version = "3.6.1", default-features = false }
+# [GRAIN] Slipstream clipboard marker v1: multi-MIME Wayland/X11 offers (already in Cargo.lock via arboard).
+wl-clipboard-rs = "0.9.3"
+x11rb = "0.13.2"
 gtk-layer-shell = { version = "0.8", features = ["v0_6"] }
 # Renderer policy in src/webkit_renderer.rs compares the linked WebKitGTK
 # version against the release that introduced damage-based compositing.

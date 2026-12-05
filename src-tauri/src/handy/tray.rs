@@ -822,7 +822,11 @@ pub fn copy_last_transcript(app: &AppHandle) {
         return;
     }
 
-    if let Err(err) = app.clipboard().write_text(text) {
+    // [GRAIN] Tag tray re-copy with the Slipstream dictation marker, reusing its id when possible.
+    let meta = crate::clipboard_marker::meta_for_history_copy(entry.id, text, entry.timestamp);
+    if let Err(err) = crate::clipboard_marker::write_dictation(text, &meta)
+        .or_else(|_| app.clipboard().write_text(text).map_err(|e| e.to_string()))
+    {
         error!("Failed to copy last transcript to clipboard: {}", err);
         return;
     }

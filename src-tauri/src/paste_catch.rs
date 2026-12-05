@@ -51,6 +51,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
+use crate::clipboard_marker::{self, DictationMeta, PreviousClipboard};
 use crate::context_detect::{classify, FocusProbe, FocusTarget};
 use crate::settings::{get_settings, AppSettings, ClipboardHandling, PasteMethod, ShortcutBinding};
 
@@ -79,18 +80,10 @@ const TAIL_CHARS: usize = 24;
 /// Modifier hold for a manual delivery chord, at parity with the paste paths.
 const CHORD_HOLD_MS: u64 = 100;
 
-/// What the clipboard held before Paste Catch took it over. Mirrors upstream's
-/// legacy restore: text wins, an image is only captured when there is no text
-/// (reading one decodes the full bitmap), and "nothing" is a real case.
-enum Snapshot {
-    Empty,
-    Text(String),
-    Image(tauri::image::Image<'static>),
-}
-
 struct PendingCopy {
     id: u32,
     text: String,
+    meta: DictationMeta,
     clipboard_sequence: u32,
 }
 
@@ -203,6 +196,7 @@ pub(crate) enum Preparation {
 pub(crate) struct PasteProbe {
     id: u32,
     before: FocusProbe,
+    meta: DictationMeta,
 }
 
 /// Classify focus once, and reuse the same reading for post-paste verification.
@@ -211,6 +205,7 @@ pub(crate) fn prepare(
     settings: &AppSettings,
     text: &str,
     may_intercept: bool,
+    meta: DictationMeta,
 ) -> Preparation {
     if !cfg!(windows) || !settings.paste_catch_enabled {
         return Preparation::Passthrough;
@@ -232,12 +227,12 @@ pub(crate) fn prepare(
     if let Some(sequence) = sequence.filter(|_| classify(before.facts) == FocusTarget::NotEditable)
     {
         info!("[paste-catch] focus is not editable — holding the transcript instead of pasting");
-        arm(app, id, text.to_owned(), sequence);
+        arm(app, id, text.to_owned(), meta, sequence);
         return Preparation::Held;
     }
     // A successful auto-submit can clear the field, exactly like a miss.
     if !settings.auto_submit && before.identity.is_some() {
-        Preparation::Verify(PasteProbe { id, before })
+        Preparation::Verify(PasteProbe { id, before, meta })
     } else {
         Preparation::Passthrough
     }
@@ -272,7 +267,7 @@ pub(crate) fn verify(
     let Some(input) = input else {
         return false;
     };
-    let PasteProbe { id, before } = probe;
+    let PasteProbe { id, before, meta } = probe;
     let sequence = clipboard_sequence();
     let app = app.clone();
     let text = text.to_owned();
@@ -284,11 +279,11 @@ pub(crate) fn verify(
         }
         if get_settings(&app).paste_catch_enabled && confirmed_miss(&before, &text, input) {
             info!("[paste-catch] the same text field stayed unchanged after paste");
-            arm(&app, id, text, sequence);
+            arm(&app, id, text, meta, sequence);
         } else if copy {
             let _pending = state.pending.lock().unwrap();
             if state.gen.load(Ordering::Acquire) == id && clipboard_sequence() == sequence {
-                if let Err(error) = app.clipboard().write_text(text) {
+                if let Err(error) = write_dictation_with_fallback(&app, &text, &meta) {
                     warn!("[paste-catch] could not copy the transcript: {error}");
                 }
             }
@@ -332,21 +327,23 @@ fn unchanged_paste_sample(
 
 // -- Hold lifecycle ------------------------------------------------------------
 
-/// Snapshot whatever the clipboard holds right now.
-fn snapshot(app: &AppHandle) -> Snapshot {
-    let clipboard = app.clipboard();
-    if let Some(text) = clipboard.read_text().ok().filter(|t| !t.is_empty()) {
-        return Snapshot::Text(text);
-    }
-    // Only probed when there is no text: reading an image decodes the full
-    // bitmap, and text is by far the common case.
-    match clipboard.read_image().ok().map(|image| image.to_owned()) {
-        Some(image) => Snapshot::Image(image),
-        None => Snapshot::Empty,
+fn write_dictation_with_fallback(
+    app: &AppHandle,
+    text: &str,
+    meta: &DictationMeta,
+) -> Result<(), String> {
+    match clipboard_marker::write_dictation(text, meta) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            warn!("[paste-catch] dictation marker write failed ({err}); falling back to plain write");
+            app.clipboard()
+                .write_text(text)
+                .map_err(|error| error.to_string())
+        }
     }
 }
 
-fn arm(app: &AppHandle, id: u32, text: String, sequence: u32) {
+fn arm(app: &AppHandle, id: u32, text: String, meta: DictationMeta, sequence: u32) {
     let state = app.state::<PasteCatchState>();
     let mut pending = state.pending.lock().unwrap();
     let settings = get_settings(app);
@@ -357,7 +354,7 @@ fn arm(app: &AppHandle, id: u32, text: String, sequence: u32) {
         if settings.clipboard_handling == ClipboardHandling::CopyToClipboard
             && clipboard_sequence() == sequence
         {
-            if let Err(error) = app.clipboard().write_text(text) {
+            if let Err(error) = write_dictation_with_fallback(app, &text, &meta) {
                 warn!("[paste-catch] could not copy the transcript: {error}");
             }
         }
@@ -373,6 +370,7 @@ fn arm(app: &AppHandle, id: u32, text: String, sequence: u32) {
     *pending = Some(PendingCopy {
         id,
         text,
+        meta,
         clipboard_sequence: sequence,
     });
     drop(pending);
@@ -435,9 +433,7 @@ fn resolve(app: &AppHandle, id: u32, decision: CopyDecision) -> Result<(), Strin
         return Ok(());
     };
     let result = if should_copy(decision, offer.clipboard_sequence, clipboard_sequence()) {
-        app.clipboard()
-            .write_text(&offer.text)
-            .map_err(|error| error.to_string())
+        write_dictation_with_fallback(app, &offer.text, &offer.meta)
     } else {
         Ok(())
     };
@@ -505,17 +501,20 @@ pub fn supersede(app: &AppHandle) -> u32 {
     id
 }
 
-fn restore(app: &AppHandle, saved: Snapshot) {
-    let clipboard = app.clipboard();
-    match saved {
-        Snapshot::Text(text) => {
-            let _ = clipboard.write_text(text);
-        }
-        Snapshot::Image(image) => {
-            let _ = clipboard.write_image(&image);
-        }
-        Snapshot::Empty => {
-            let _ = clipboard.clear();
+fn restore(app: &AppHandle, saved: &PreviousClipboard) {
+    if let Err(err) = clipboard_marker::write_transient(saved) {
+        warn!("[paste-catch] transient clipboard restore failed ({err}); falling back to plain restore");
+        let clipboard = app.clipboard();
+        match saved {
+            PreviousClipboard::Text(text) => {
+                let _ = clipboard.write_text(text);
+            }
+            PreviousClipboard::Image(image) => {
+                let _ = clipboard.write_image(image);
+            }
+            PreviousClipboard::Empty => {
+                let _ = clipboard.clear();
+            }
         }
     }
 }
@@ -546,14 +545,14 @@ pub fn deliver(app: &AppHandle) {
             };
             let id = state.gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
             crate::bridge::emit(&app, DaemonEvent::PasteMissedClear { id: offer.id });
-            let saved = snapshot(&app);
-            let written = app.clipboard().write_text(&offer.text);
+            let saved = PreviousClipboard::capture(&app);
+            let written = write_dictation_with_fallback(&app, &offer.text, &offer.meta);
             let sequence = clipboard_sequence();
             drop(pending);
             reconcile_deliver_deferred(&app);
             if let Err(error) = written {
                 warn!("[paste-catch] could not deliver the transcript: {error}");
-                arm(&app, id, offer.text, sequence);
+                arm(&app, id, offer.text, offer.meta, sequence);
                 return;
             }
             (offer, saved, sequence, id)
@@ -580,12 +579,12 @@ pub fn deliver(app: &AppHandle) {
                 && (!delivered
                     || get_settings(&app).clipboard_handling != ClipboardHandling::CopyToClipboard)
             {
-                restore(&app, saved);
+                restore(&app, &saved);
                 rearm_sequence = clipboard_sequence();
             }
         }
         if !delivered {
-            arm(&app, id, offer.text, rearm_sequence);
+            arm(&app, id, offer.text, offer.meta, rearm_sequence);
         }
     });
 }
@@ -669,6 +668,7 @@ mod tests {
         let mut pending = Some(PendingCopy {
             id: 2,
             text: "Transcript".into(),
+            meta: DictationMeta::new(None),
             clipboard_sequence: 10,
         });
         assert!(take_offer(&mut pending, 1).is_none());

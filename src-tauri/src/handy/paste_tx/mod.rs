@@ -193,6 +193,7 @@ pub(crate) fn send_chord(
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) fn try_reliable_paste(
     text: &str,
+    meta: crate::clipboard_marker::DictationMeta, // [GRAIN]
     app_handle: &tauri::AppHandle,
     paste_method: &crate::settings::PasteMethod,
     enigo: &mut enigo::Enigo,
@@ -202,6 +203,7 @@ pub(crate) fn try_reliable_paste(
 ) -> Result<(), String> {
     platform::run(
         text,
+        meta,
         app_handle,
         paste_method,
         enigo,
