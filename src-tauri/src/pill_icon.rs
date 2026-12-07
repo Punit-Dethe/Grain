@@ -263,27 +263,15 @@ pub fn emit_for_session(app: &AppHandle) {
 
 #[cfg(target_os = "linux")]
 pub fn emit_for_session(app: &AppHandle) {
-    let settings = crate::settings::get_settings(app);
-    if !settings.pill_show_app_icon
-        || settings.overlay_style == crate::settings::OverlayStyle::None
-        || crate::utils::is_wayland()
-    {
-        return;
-    }
+    emit(app, None);
+}
 
-    let generation = RESOLVE_GEN.fetch_add(1, Ordering::Relaxed) + 1;
-    let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let Some(rgba) = linux::foreground_icon() else {
-            return;
-        };
-        let handle = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            if RESOLVE_GEN.load(Ordering::Relaxed) == generation {
-                emit(&handle, Some(encode(&rgba)));
-            }
-        });
-    });
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_icons_enabled(app: &AppHandle) -> bool {
+    let settings = crate::settings::get_settings(app);
+    settings.pill_show_app_icon
+        && settings.overlay_style != crate::settings::OverlayStyle::None
+        && !crate::utils::is_wayland()
 }
 
 /// How long to wait before asking a browser again for an address it had not
@@ -303,8 +291,27 @@ const EARLY_RETRY: std::time::Duration = std::time::Duration::from_millis(900);
 /// come back empty for a moment — Gecko rebuilding its tree is the common case —
 /// and blanking the pill to a bare dot every time that happens reads as the
 /// feature being broken, when the previous icon was still perfectly correct.
+#[cfg(not(target_os = "linux"))]
 pub fn refresh(app: &AppHandle) {
     resolve_and_emit(app, false, true);
+}
+
+#[cfg(target_os = "linux")]
+pub fn refresh(app: &AppHandle) {
+    if !linux_icons_enabled(app) {
+        return;
+    }
+    let generation = RESOLVE_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+    let Some(icon) = linux::foreground_icon() else {
+        return;
+    };
+    let rgba = icon.as_deref().map(encode);
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if crate::surface_watch::is_active() && RESOLVE_GEN.load(Ordering::Relaxed) == generation {
+            emit(&handle, rgba);
+        }
+    });
 }
 
 /// Stand down anything still resolving. Called when the session ends.

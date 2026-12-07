@@ -1,9 +1,11 @@
-//! Read the EWMH icon for the X11 window active at the start of dictation.
+//! Read the EWMH icon for the active X11 window.
 
 use super::{to_icon, PILL_ICON_PX};
 
 #[cfg(target_os = "linux")]
-pub(super) fn foreground_icon() -> Option<Vec<u8>> {
+// No stable foreground window means keep the last icon. A stable window with
+// no icon clears it, so the previous application's icon is not misleading.
+pub(super) fn foreground_icon() -> Option<Option<Vec<u8>>> {
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
 
@@ -41,8 +43,9 @@ pub(super) fn foreground_icon() -> Option<Vec<u8>> {
         .ok()?
         .reply()
         .ok()?;
-    let words: Vec<_> = reply.value32()?.collect();
-    let icon = decode(&words)?;
+    let icon = reply
+        .value32()
+        .and_then(|words| decode(&words.collect::<Vec<_>>()));
     (active_window() == Some(window)).then_some(icon)
 }
 

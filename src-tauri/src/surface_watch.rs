@@ -17,6 +17,9 @@
 //! nothing at all in between. No polling timer or dedicated thread. They live
 //! only for the length of a session.
 //!
+//! On X11 the window manager publishes `_NET_ACTIVE_WINDOW` on the root
+//! window. Watch that property through GTK's main loop while dictating.
+//!
 //! # Why foreground and focus hooks
 //!
 //! `EVENT_SYSTEM_FOREGROUND` fires when the foreground *window* changes — which
@@ -87,7 +90,11 @@ pub fn start(app: &AppHandle) {
         // is the main thread; `WINEVENT_OUTOFCONTEXT` delivers through its queue.
         let _ = app.run_on_main_thread(windows_impl::install);
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    if crate::pill_icon::linux_icons_enabled(app) {
+        let _ = app.run_on_main_thread(linux_impl::install);
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = app;
     }
@@ -105,7 +112,11 @@ pub fn stop(app: &AppHandle) {
     {
         let _ = app.run_on_main_thread(windows_impl::remove);
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = app.run_on_main_thread(linux_impl::remove);
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = app;
     }
@@ -113,9 +124,7 @@ pub fn stop(app: &AppHandle) {
 
 /// The surface may have changed. Resolve it on a worker right away.
 ///
-/// This runs on the main thread's message pump. The switcher check reads only
-/// window metadata; the UI Automation read stays on the worker so it cannot
-/// stall the app the user just switched to.
+/// The OS callback runs on the main thread. Icon resolution stays on the worker.
 fn note_change() {
     if !ACTIVE.load(Ordering::Acquire) {
         return;
@@ -163,6 +172,93 @@ fn note_change() {
             }
         }
     });
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn is_active() -> bool {
+    ACTIVE.load(Ordering::Acquire)
+}
+
+#[cfg(target_os = "linux")]
+mod linux_impl {
+    use std::cell::RefCell;
+    use std::os::fd::AsRawFd;
+
+    use gtk::glib::{source, ControlFlow, IOCondition, Priority, Source};
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{ChangeWindowAttributesAux, ConnectionExt, EventMask};
+    use x11rb::protocol::Event;
+
+    thread_local! {
+        static WATCH: RefCell<Option<Source>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn install() {
+        if !super::is_active() {
+            return;
+        }
+        remove();
+        WATCH.with(|watch| *watch.borrow_mut() = subscribe());
+        // Read after subscribing so a switch during startup cannot be missed.
+        super::note_change();
+    }
+
+    pub(super) fn remove() {
+        if let Some(source) = WATCH.with(|watch| watch.borrow_mut().take()) {
+            source.destroy();
+        }
+    }
+
+    fn subscribe() -> Option<Source> {
+        let (conn, screen) = x11rb::connect(None).ok()?;
+        let root = conn.setup().roots.get(screen)?.root;
+        let active = conn
+            .intern_atom(true, b"_NET_ACTIVE_WINDOW")
+            .ok()?
+            .reply()
+            .ok()?
+            .atom;
+        if active == 0 {
+            return None;
+        }
+        conn.change_window_attributes(
+            root,
+            &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+        )
+        .ok()?
+        .check()
+        .ok()?;
+
+        let watch = source::unix_fd_source_new(
+            conn.stream().as_raw_fd(),
+            IOCondition::IN | IOCondition::HUP | IOCondition::ERR,
+            Some("grain-x11-foreground"),
+            Priority::DEFAULT,
+            move |_, condition| {
+                if condition.intersects(IOCondition::HUP | IOCondition::ERR) {
+                    return ControlFlow::Break;
+                }
+                let mut changed = false;
+                loop {
+                    match conn.poll_for_event() {
+                        Ok(Some(Event::PropertyNotify(event))) if event.atom == active => {
+                            changed = true;
+                        }
+                        Ok(Some(_)) => {}
+                        Ok(None) => break,
+                        Err(_) => return ControlFlow::Break,
+                    }
+                }
+                if changed {
+                    crate::pill_icon::cancel_pending();
+                    super::note_change();
+                }
+                ControlFlow::Continue
+            },
+        );
+        watch.attach(None);
+        Some(watch)
+    }
 }
 
 /// Suspend only icon resolution; the current pixels remain on the pill.

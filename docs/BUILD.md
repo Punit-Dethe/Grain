@@ -134,6 +134,9 @@ bun install
 bun tauri dev
 ```
 
+On Linux, run `bun scripts/register-linux-dev-desktop.ts` from your regular
+desktop session to show Grain's logo in GNOME's Alt+Tab switcher.
+
 On Linux, start and stop dictation with `Ctrl+Alt+Space`. For an existing
 profile with overlays disabled, select **Live** in the application settings.
 On a desktop that cannot register Grain's shortcut, bind the installed
