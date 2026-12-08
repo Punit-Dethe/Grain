@@ -231,14 +231,10 @@ pub fn cancel_current_operation(app: &AppHandle) {
     let recording_was_active = audio_manager.is_recording();
     audio_manager.cancel_recording();
 
-    // Update tray icon and hide the single pill. The pill ignores the id for
-    // cancellation, so 0 is fine for callers without a live session id (e.g. the
-    // cancel command). CancelAction also emits this — a double hide is harmless.
+    // [GRAIN] Retire the actual capture session so the pill accepts the
+    // cancellation, whether it came from the tray, a shortcut or the pill.
+    crate::grain_actions::cancel_session(app);
     set_tray_state(app, crate::tray::TrayIconState::Idle);
-    crate::bridge::emit(
-        app,
-        grain_core::DaemonEvent::SessionCancelled { session_id: 0 },
-    );
 
     // Abandon any live streaming transcription before checking unload policy.
     let tm = app.state::<Arc<TranscriptionManager>>();

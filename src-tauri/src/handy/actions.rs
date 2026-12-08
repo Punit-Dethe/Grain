@@ -682,9 +682,6 @@ struct CancelAction;
 impl ShortcutAction for CancelAction {
     fn start(&self, app: &AppHandle, _binding_id: &str, _shortcut_str: &str) {
         utils::cancel_current_operation(app);
-        // [GRAIN] tear down Grain's session surfaces (chords, rolling worker,
-        // live stream) and hide the pill.
-        crate::grain_actions::cancel_session(app);
     }
 
     fn stop(&self, _app: &AppHandle, _binding_id: &str, _shortcut_str: &str) {

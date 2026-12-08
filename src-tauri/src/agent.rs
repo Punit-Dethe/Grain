@@ -3137,7 +3137,6 @@ pub fn global_close(app: &AppHandle) {
             // coordinator, rolling/stream workers, model policy, tray and pill.
             // Returning keeps the Agent panel alive for another dictation.
             crate::utils::cancel_current_operation(app);
-            crate::grain_actions::cancel_session(app);
             return;
         }
         EscapeTarget::AgentWaiting => {

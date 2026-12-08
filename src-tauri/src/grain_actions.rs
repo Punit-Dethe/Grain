@@ -179,11 +179,8 @@ pub(crate) fn mirror_stream_text(app: &AppHandle, committed: &str, tentative: &s
     );
 }
 
-/// Tear down every Grain surface a cancel has to clear, on top of upstream's
-/// `utils::cancel_current_operation`: foreground watching,
-/// any rolling session, and any live stream worker (whose command channel would
-/// otherwise stay open and block the next `start_stream`) — then hide the pill.
-/// The discarded transcript is intentionally dropped.
+/// Stop Grain's foreground watch and rolling session, and dismiss the pill.
+/// Called by the shared cancellation path before the coordinator returns to idle.
 pub(crate) fn cancel_session(app: &AppHandle) {
     // Normal Stop tears this down in `emit_recording_stopped`; Cancel bypasses
     // that transition, so it must retire the OS hooks and pending icon resolve
@@ -192,9 +189,6 @@ pub(crate) fn cancel_session(app: &AppHandle) {
     crate::surface_watch::stop(app);
     if let Some(rt) = app.try_state::<Arc<crate::rolling::RollingTranscriber>>() {
         rt.cancel_session();
-    }
-    if let Some(tm) = app.try_state::<Arc<TranscriptionManager>>() {
-        tm.cancel_stream();
     }
     crate::bridge::emit(
         app,

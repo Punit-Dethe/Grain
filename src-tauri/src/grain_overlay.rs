@@ -907,7 +907,6 @@ pub fn change_overlay_style_setting(
 
 pub(crate) fn overlay_cancel_internal(app: &AppHandle) {
     crate::utils::cancel_current_operation(app);
-    crate::grain_actions::cancel_session(app);
 }
 
 #[tauri::command]
