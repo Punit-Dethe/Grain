@@ -654,6 +654,13 @@ fn build_menu(app: &AppHandle, inputs: &MenuInputs) -> tauri::Result<(Menu<tauri
     // Create common menu items
     let version_label = version_label();
     let version_i = MenuItem::with_id(app, "version", &version_label, false, None::<&str>)?;
+    // [GRAIN] An explicit open action is available on every platform.
+    let open_label = if strings.open_grain.is_empty() {
+        get_tray_translations(Some("en".to_string())).open_grain
+    } else {
+        strings.open_grain.clone()
+    };
+    let open_grain_i = MenuItem::with_id(app, "open_grain", &open_label, true, None::<&str>)?;
     let settings_i = MenuItem::with_id(
         app,
         "settings",
@@ -678,9 +685,10 @@ fn build_menu(app: &AppHandle, inputs: &MenuInputs) -> tauri::Result<(Menu<tauri
             &[
                 &version_i,
                 &separator()?,
-                &cancel_i,
-                &separator()?,
+                &open_grain_i,
                 &copy_last_transcript_i,
+                &separator()?,
+                &cancel_i,
                 &separator()?,
                 &settings_i,
                 &separator()?,
@@ -718,6 +726,7 @@ fn build_menu(app: &AppHandle, inputs: &MenuInputs) -> tauri::Result<(Menu<tauri
             &[
                 &version_i,
                 &separator()?,
+                &open_grain_i,
                 &copy_last_transcript_i,
                 &separator()?,
                 &model_submenu,
@@ -728,9 +737,9 @@ fn build_menu(app: &AppHandle, inputs: &MenuInputs) -> tauri::Result<(Menu<tauri
                 &quit_i,
             ],
         )?;
-        // Right below the model submenu: version, separator, copy, separator, model.
+        // Right below the model submenu: version, separator, open, copy, separator, model.
         if let Some(language) = &inputs.language {
-            menu.insert(&language_submenu(app, &strings, language)?, 5)?;
+            menu.insert(&language_submenu(app, &strings, language)?, 6)?;
         }
         menu
     };

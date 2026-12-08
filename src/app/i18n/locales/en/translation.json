@@ -97,6 +97,7 @@
     "more": "More"
   },
   "tray": {
+    "openGrain": "Open Grain",
     "settings": "Settings...",
     "secureInputWarning": "⚠ Shortcuts blocked by Secure Input",
     "copyLastTranscript": "Copy Last Transcript",
