@@ -3,13 +3,22 @@ import { commands, type McpProviderStatus } from "@/bindings";
 import { Switch } from "@/components/ui/Switch";
 import { filterExtensions, unwrapResult } from "./extensionRuntime";
 import exaIcon from "./icons/exa.png";
-import recallIcon from "./icons/recall.svg";
 import "./extensions.css";
 
-const icons = new Map<string, string>([
-  ["exa", exaIcon],
-  ["recall", recallIcon],
-]);
+// Render inline so WebKit never fetches this SVG as a JavaScript module in dev.
+function RecallIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width={22} height={22} aria-hidden="true">
+      <rect width={24} height={24} rx={5.5} fill="#111" />
+      <path
+        d="M6 10.5v3M9 8v8M12 6.5v11M15 8.5v7M18 10.5v3"
+        stroke="#fff"
+        strokeWidth={1.6}
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
 
 /** Extensions that ship with Grain. They need no account, so a switch is the whole control. */
 export function BuiltInExtensions({ query }: { query: string }) {
@@ -67,9 +76,10 @@ export function BuiltInExtensions({ query }: { query: string }) {
       {visible.map((row) => (
         <div key={row.id} className="ext-row">
           <span className="ext-logo">
-            {icons.has(row.id) && (
-              <img src={icons.get(row.id)} alt="" width={22} height={22} />
+            {row.id === "exa" && (
+              <img src={exaIcon} alt="" width={22} height={22} />
             )}
+            {row.id === "recall" && <RecallIcon />}
           </span>
           <div className="ext-row-copy">
             <h3>{row.name}</h3>
