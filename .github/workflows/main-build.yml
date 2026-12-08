@@ -48,5 +48,6 @@ jobs:
       target: ${{ matrix.target }}
       build-args: ${{ matrix.args }}
       upload-artifacts: true
-      sign-binaries: true
+      # Match Build Test's ad hoc signing for downloadable macOS test packages.
+      sign-binaries: ${{ !contains(matrix.platform, 'macos') }}
     secrets: inherit

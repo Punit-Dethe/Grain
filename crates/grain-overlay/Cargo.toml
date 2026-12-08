@@ -8,7 +8,7 @@ authors.workspace = true
 
 [features]
 default = ["ui"]
-ui = ["dep:slint", "dep:slint-build", "dep:windows-sys", "dep:i-slint-backend-winit"]
+ui = ["dep:slint", "dep:slint-build", "dep:windows-sys", "dep:i-slint-backend-winit", "dep:i-slint-core"]
 
 [lib]
 path = "src/lib.rs"
@@ -36,6 +36,8 @@ slint = { version = "1.19", optional = true, default-features = false, features 
 ] }
 
 [target.'cfg(windows)'.dependencies]
+# The software-only renderer needs Slint's PNG decoder for the embedded fallback icon.
+i-slint-core = { version = "1.19", optional = true, default-features = false, features = ["image-decoders"] }
 windows-sys = { version = "0.59", optional = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

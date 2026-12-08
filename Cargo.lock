@@ -1591,6 +1591,7 @@ name = "grain-overlay"
 version = "0.1.0"
 dependencies = [
  "i-slint-backend-winit",
+ "i-slint-core",
  "serde",
  "serde_json",
  "slint",
