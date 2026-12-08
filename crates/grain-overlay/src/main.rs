@@ -46,39 +46,14 @@ const WAVE_IMG_H: u32 = (WAVE_HEIGHT as u32) * WAVE_RENDER_SCALE;
 const AGENT_SLIVER_W: u32 = 204;
 const AGENT_SLIVER_H: u32 = 4;
 
-/// Unified phrase-set smooth fade-in parameters for live preview text.
-/// Rapid incremental ASR updates are briefly coalesced into a natural phrase
-/// set so the whole set fades in together smoothly instead of popping word by word.
-const WORD_FADE_MS: f32 = 340.0;
-const PHRASE_COALESCE_MS: u64 = 120;
-const PHRASE_FLUSH_WORDS: usize = 3;
+/// Live preview text shows every streaming update the moment it arrives, the way
+/// upstream Handy's overlay does: no coalescing delay and no per-word fade.
 const MAX_LIVE_LINES: usize = 8;
 const MAX_TRACKED_WORDS: usize = 128;
 const MAX_WIDTH_CACHE: usize = 256;
 
-fn word_fade_opacity(born_at: Instant, now: Instant) -> f32 {
-    if now <= born_at {
-        return 0.0;
-    }
-    let t = (now.duration_since(born_at).as_secs_f32() * 1000.0 / WORD_FADE_MS).clamp(0.0, 1.0);
-    1.0 - (1.0 - t).powi(3)
-}
-
-struct PlacedWord {
-    text: String,
-    born_at: Instant,
-    x: f32,
-    y: f32,
-    opacity: f32,
-}
-
-/// Tracks live preview words across streaming updates, coalescing rapid partial
-/// ticks into natural phrase sets that fade in together smoothly while keeping
-/// already-displayed words rock-solid.
+/// Lays out live preview words for the Slint card on each streaming update.
 struct LiveTextTracker {
-    all_words: Vec<(String, Instant)>,
-    window_offset: usize,
-    placed: Vec<PlacedWord>,
     model: Rc<VecModel<LiveWord>>,
     width_cache: HashMap<String, f32>,
     space_w: f32,
@@ -86,18 +61,12 @@ struct LiveTextTracker {
     last_text: String,
     last_max_w: f32,
     last_rtl: bool,
-    pending_text: Option<String>,
-    pending_since: Option<Instant>,
     content_h: f32,
-    any_fading: bool,
 }
 
 impl LiveTextTracker {
     fn new() -> Self {
         Self {
-            all_words: Vec::new(),
-            window_offset: 0,
-            placed: Vec::new(),
             model: Rc::new(VecModel::default()),
             width_cache: HashMap::new(),
             space_w: 0.0,
@@ -105,10 +74,7 @@ impl LiveTextTracker {
             last_text: String::new(),
             last_max_w: 0.0,
             last_rtl: false,
-            pending_text: None,
-            pending_since: None,
             content_h: 0.0,
-            any_fading: false,
         }
     }
 
@@ -117,18 +83,10 @@ impl LiveTextTracker {
     }
 
     fn reset(&mut self, ui: &OverlayWindow, clear_cache: bool) {
-        self.all_words.clear();
-        self.window_offset = 0;
-        self.placed.clear();
         self.model.set_vec(Vec::new());
         self.last_text.clear();
-        self.pending_text = None;
-        self.pending_since = None;
         self.content_h = 0.0;
-        self.any_fading = false;
         if clear_cache {
-            self.all_words.shrink_to_fit();
-            self.placed.shrink_to_fit();
             self.last_text.shrink_to_fit();
             self.width_cache.clear();
             self.width_cache.shrink_to_fit();
@@ -167,54 +125,15 @@ impl LiveTextTracker {
         w
     }
 
-    /// Submit updated streaming text. First words of a session, empty clears,
-    /// `flush_now` (e.g. transcribing/working), or bursts of >= PHRASE_FLUSH_WORDS
-    /// commit immediately; smaller mid-phrase increments coalesce briefly so a
-    /// complete phrase set fades in together smoothly.
-    fn submit_text(
-        &mut self,
-        ui: &OverlayWindow,
-        text: &str,
-        rtl: bool,
-        flush_now: bool,
-        now: Instant,
-    ) {
+    /// Lay out the latest streaming text immediately.
+    fn submit_text(&mut self, ui: &OverlayWindow, text: &str, rtl: bool) {
         let max_w = ui.get_live_max_line_width().max(40.0);
         if text == self.last_text
-            && self.pending_text.is_none()
             && (max_w - self.last_max_w).abs() < 0.5
             && rtl == self.last_rtl
         {
             return;
         }
-
-        let new_word_count = text.split_whitespace().count();
-        let prev_word_count = self.window_offset + self.all_words.len();
-        let is_initial = prev_word_count == 0;
-        let added_words = new_word_count.saturating_sub(prev_word_count);
-        let width_or_dir_changed =
-            (max_w - self.last_max_w).abs() >= 0.5 || rtl != self.last_rtl;
-
-        if flush_now
-            || is_initial
-            || new_word_count == 0
-            || added_words >= PHRASE_FLUSH_WORDS
-            || width_or_dir_changed
-        {
-            self.pending_text = None;
-            self.pending_since = None;
-            self.commit_text(ui, text, rtl, now);
-            return;
-        }
-
-        self.pending_text = Some(text.to_string());
-        if self.pending_since.is_none() {
-            self.pending_since = Some(now);
-        }
-    }
-
-    fn commit_text(&mut self, ui: &OverlayWindow, text: &str, rtl: bool, now: Instant) {
-        let max_w = ui.get_live_max_line_width().max(40.0);
         self.last_text.clear();
         self.last_text.push_str(text);
         self.last_max_w = max_w;
@@ -222,44 +141,17 @@ impl LiveTextTracker {
 
         let tokens: Vec<&str> = text.split_whitespace().collect();
         if tokens.is_empty() {
-            self.all_words.clear();
-            self.window_offset = 0;
-            self.placed.clear();
             self.model.set_vec(Vec::new());
             self.content_h = 0.0;
-            self.any_fading = false;
             ui.set_live_content_h(0.0);
             return;
         }
 
         self.ensure_metrics(ui);
 
-        // Keep only a bounded trailing window of MAX_TRACKED_WORDS so multi-hour
-        // dictations stay strictly O(1) in both RAM and per-update layout CPU.
-        let new_offset = tokens.len().saturating_sub(MAX_TRACKED_WORDS);
-        if new_offset > self.window_offset {
-            let drop_n = (new_offset - self.window_offset).min(self.all_words.len());
-            self.all_words.drain(..drop_n);
-            self.window_offset = new_offset;
-        } else if new_offset < self.window_offset {
-            self.all_words.clear();
-            self.window_offset = new_offset;
-        }
-        let window_tokens = &tokens[self.window_offset..];
-
-        // Preserve existing `born_at` timestamps for the matching word prefix so
-        // settled words never flicker. All newly arrived words in this phrase set
-        // share the same `born_at = now` so they fade in smoothly together as one set.
-        let common = self
-            .all_words
-            .iter()
-            .zip(window_tokens.iter())
-            .take_while(|((old, _), new)| old.as_str() == **new)
-            .count();
-        self.all_words.truncate(common);
-        for tok in &window_tokens[common..] {
-            self.all_words.push(((*tok).to_string(), now));
-        }
+        // Lay out only a bounded trailing window of MAX_TRACKED_WORDS so
+        // multi-hour dictations stay O(1) in both RAM and per-update layout CPU.
+        let window_tokens = &tokens[tokens.len().saturating_sub(MAX_TRACKED_WORDS)..];
 
         // Measure and greedily wrap words into lines (read `&str` directly without cloning).
         let widths: Vec<f32> = window_tokens
@@ -294,103 +186,34 @@ impl LiveTextTracker {
         let start_line = lines.len().saturating_sub(MAX_LIVE_LINES);
         let kept_lines = &lines[start_line..];
 
-        self.placed.clear();
-        let mut slint_words = Vec::with_capacity(self.all_words.len().min(64));
-        for (row, (indices, line_w)) in kept_lines.iter().enumerate() {
+        let mut slint_words = Vec::with_capacity(window_tokens.len().min(64));
+        for (row, (indices, _line_w)) in kept_lines.iter().enumerate() {
             let y = (row as f32) * self.line_h;
-            if rtl {
-                let mut cursor = max_w;
-                for &idx in indices {
-                    let w = widths[idx];
+            let mut cursor = if rtl { max_w } else { 0.0_f32 };
+            for &idx in indices {
+                let w = widths[idx];
+                let x = if rtl {
                     cursor -= w;
                     let x = cursor.max(0.0);
-                    let (ref word_str, born_at) = self.all_words[idx];
-                    let opacity = word_fade_opacity(born_at, now);
-                    self.placed.push(PlacedWord {
-                        text: word_str.clone(),
-                        born_at,
-                        x,
-                        y,
-                        opacity,
-                    });
-                    slint_words.push(LiveWord {
-                        text: SharedString::from(word_str.as_str()),
-                        x,
-                        y,
-                        opacity,
-                    });
                     cursor -= self.space_w;
-                }
-            } else {
-                let _ = line_w;
-                let mut cursor = 0.0_f32;
-                for &idx in indices {
-                    let w = widths[idx];
+                    x
+                } else {
                     let x = cursor;
-                    let (ref word_str, born_at) = self.all_words[idx];
-                    let opacity = word_fade_opacity(born_at, now);
-                    self.placed.push(PlacedWord {
-                        text: word_str.clone(),
-                        born_at,
-                        x,
-                        y,
-                        opacity,
-                    });
-                    slint_words.push(LiveWord {
-                        text: SharedString::from(word_str.as_str()),
-                        x,
-                        y,
-                        opacity,
-                    });
                     cursor += w + self.space_w;
-                }
+                    x
+                };
+                slint_words.push(LiveWord {
+                    text: SharedString::from(window_tokens[idx]),
+                    x,
+                    y,
+                    opacity: 1.0,
+                });
             }
         }
 
         self.model.set_vec(slint_words);
         self.content_h = (kept_lines.len() as f32) * self.line_h;
-        self.any_fading = self.placed.iter().any(|w| w.opacity < 1.0);
         ui.set_live_content_h(self.content_h);
-    }
-
-    fn tick(&mut self, ui: &OverlayWindow, rtl: bool, now: Instant) {
-        if let Some(since) = self.pending_since {
-            if now.duration_since(since) >= Duration::from_millis(PHRASE_COALESCE_MS) {
-                if let Some(pending) = self.pending_text.take() {
-                    self.pending_since = None;
-                    self.commit_text(ui, &pending, rtl, now);
-                }
-            }
-        }
-
-        if !self.any_fading {
-            return;
-        }
-        let mut still_fading = false;
-        for (i, w) in self.placed.iter_mut().enumerate() {
-            if w.opacity >= 1.0 {
-                continue;
-            }
-            let next = word_fade_opacity(w.born_at, now);
-            if next < 1.0 {
-                still_fading = true;
-            }
-            if (next - w.opacity).abs() > 0.002 || next >= 1.0 {
-                w.opacity = next;
-                if i < self.model.row_count() {
-                    self.model.set_row_data(
-                        i,
-                        LiveWord {
-                            text: SharedString::from(w.text.as_str()),
-                            x: w.x,
-                            y: w.y,
-                            opacity: w.opacity,
-                        },
-                    );
-                }
-            }
-        }
-        self.any_fading = still_fading;
     }
 }
 
@@ -802,8 +625,7 @@ fn sync_ui(ui: &OverlayWindow, st: &mut RuntimeState) {
     ui.set_live_open(live_open);
     let rtl = st.strings.rtl;
     if live_open {
-        st.live_text
-            .submit_text(ui, &live_text, rtl, busy, Instant::now());
+        st.live_text.submit_text(ui, &live_text, rtl);
     } else {
         st.live_text.reset(ui, false);
     }
@@ -865,10 +687,6 @@ fn update_timers(ui_weak: &slint::Weak<OverlayWindow>, state_rc: &Rc<RefCell<Run
                         }
                         return;
                     }
-
-                    // Flush coalesced phrase sets and advance smooth unified fade-in.
-                    let rtl = st.strings.rtl;
-                    st.live_text.tick(&ui, rtl, now);
 
                     let is_streaming = st.presentation.state == "streaming";
                     let busy = if is_streaming {
@@ -1818,8 +1636,6 @@ mod visual_tests {
         let snap_dir = std::env::var("GRAIN_SNAP_DIR").ok();
 
         let render_frame = |name: Option<&str>, w: u32, h: u32, st: &mut RuntimeState| -> Vec<TestPx> {
-            let rtl = st.strings.rtl;
-            st.live_text.tick(&ui, rtl, Instant::now());
             slint::platform::update_timers_and_animations();
             win.request_redraw();
             let sw = (w * 2) as usize;
@@ -1878,7 +1694,7 @@ mod visual_tests {
         assert!(compact.iter().filter(|p| (p.0 >> 24) > 200).count() > 4000);
 
         // 2. Live preview: start closed -> expand to 1 line -> grow to 2 lines -> 4 lines overflow.
-        // Verify bottom edge stays locked (zero downward push / bounce) AND new words fade in smoothly.
+        // Verify bottom edge stays locked (zero downward push / bounce) AND new words show at once.
         win.set_size(PhysicalSize::new(400 * 2, 120 * 2));
         win.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
         win.dispatch_event(WindowEvent::Resized {
@@ -1910,39 +1726,31 @@ mod visual_tests {
                 "bottom edge must never shift or bounce during 1-line expansion"
             );
         }
-        // All 5 initial words should now be settled at opacity == 1.0.
-        assert_eq!(st.live_text.placed.len(), 5);
-        assert!(st.live_text.placed.iter().all(|w| (w.opacity - 1.0).abs() < 0.01));
+        // All 5 initial words are shown at full opacity.
+        assert_eq!(st.live_text.model.row_count(), 5);
+        assert!(st.live_text.model.iter().all(|w| (w.opacity - 1.0).abs() < 0.01));
 
-        // 2b. Second line arrives -> settled words stay 1.0, new words fade in smoothly, bottom stays locked.
+        // 2b. Second line arrives -> every new word shows at once (Handy parity: no
+        // hold-back, no fade), bottom stays locked.
         st.presentation.committed = "Hello, my name is Punit and this is".into();
         st.presentation.tentative = "live preview in Slint".into();
         sync_ui(&ui, &mut st);
-        assert!(
-            st.live_text.placed[..5].iter().all(|w| (w.opacity - 1.0).abs() < 0.01),
-            "previously settled words must remain at opacity 1.0"
+        assert_eq!(
+            st.live_text.model.row_count(),
+            12,
+            "a small mid-phrase update must render immediately"
         );
         assert!(
-            st.live_text.placed[5..].iter().all(|w| w.opacity < 0.15),
-            "newly arrived words must start faded out"
+            st.live_text.model.iter().all(|w| (w.opacity - 1.0).abs() < 0.01),
+            "new words must appear at full opacity"
         );
 
         std::thread::sleep(Duration::from_millis(120));
-        let midfade = render_frame(Some("2c_live_midfade"), 400, 120, &mut st);
+        let grown = render_frame(Some("2c_live_grown"), 400, 120, &mut st);
         assert_eq!(
-            bottom_opaque_row(&midfade, 400, 120),
+            bottom_opaque_row(&grown, 400, 120),
             Some(119),
             "bottom edge must stay locked while growing from 1 to 2 lines (120ms)"
-        );
-        let first_new_opacity = st.live_text.placed[5].opacity;
-        let last_new_opacity = st.live_text.placed.last().unwrap().opacity;
-        assert!(
-            first_new_opacity > 0.3 && first_new_opacity < 0.95,
-            "new phrase set should be mid-fade at 120ms: {first_new_opacity}"
-        );
-        assert!(
-            (last_new_opacity - first_new_opacity).abs() < 0.01,
-            "all words in the incoming phrase set must fade in together: first={first_new_opacity}, last={last_new_opacity}"
         );
 
         std::thread::sleep(Duration::from_millis(450));

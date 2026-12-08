@@ -2813,7 +2813,7 @@ dependencies = [
 
 [[package]]
 name = "grain"
-version = "0.0.17"
+version = "0.0.18"
 dependencies = [
  "anyhow",
  "arboard",
@@ -2904,6 +2904,7 @@ dependencies = [
  "whatlang",
  "windows 0.61.3",
  "winreg 0.55.0",
+ "wl-clipboard-rs",
  "x11rb",
  "xn",
  "zeroize",

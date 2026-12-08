@@ -66,6 +66,7 @@ struct SavedFormat {
 pub(super) struct WinTxShared {
     state: Mutex<TxState>,
     text: String,
+    meta: crate::clipboard_marker::DictationMeta, // [GRAIN]
     snapshot: Mutex<Vec<SavedFormat>>,
     /// Copied HBITMAP (as raw usize), restored via SetClipboardData.
     saved_bitmap: Mutex<Option<usize>>,
@@ -248,6 +249,11 @@ unsafe fn settle_clipboard(shared: &WinTxShared) {
         restore_snapshot(shared);
         return;
     }
+    // [GRAIN] Leave the dictation on the clipboard with the same Slipstream marker id.
+    if crate::clipboard_marker::write_dictation(&shared.text, &shared.meta).is_ok() {
+        info!("[reliable-paste] left transcript on clipboard with dictation marker");
+        return;
+    }
     if OpenClipboard(None).is_err() {
         warn!("[reliable-paste] could not open clipboard to leave transcript");
         return;
@@ -265,9 +271,11 @@ unsafe fn restore_snapshot(shared: &WinTxShared) {
         return;
     }
     let _ = EmptyClipboard();
+    // [GRAIN] Never re-emit the dictation marker on a restore write.
+    let dictation_fmt = crate::clipboard_marker::win_dictation_format_id();
     if let Ok(formats) = shared.snapshot.lock() {
         for saved in formats.iter() {
-            if saved.data.is_empty() {
+            if saved.data.is_empty() || Some(saved.format) == dictation_fmt {
                 continue;
             }
             let Ok(hg) = GlobalAlloc(GMEM_MOVEABLE, saved.data.len()) else {
@@ -291,6 +299,8 @@ unsafe fn restore_snapshot(shared: &WinTxShared) {
             let _ = SetClipboardData(CF_BITMAP.0 as u32, Some(HANDLE(raw as *mut _)));
         }
     }
+    // [GRAIN] Mark the restore write transient so clipboard managers skip it.
+    crate::clipboard_marker::win_set_transient_markers();
     let _ = CloseClipboard();
     info!("[reliable-paste] restored previous clipboard");
 }
@@ -354,9 +364,9 @@ unsafe fn snapshot_clipboard(hwnd: HWND, shared: &WinTxShared) -> Result<(), Str
 /// Publishes the transcript as a delayed-render promise plus clipboard
 /// history / cloud / monitoring opt-out markers (the same formats Chrome uses
 /// for Incognito copies). Returns the new clipboard sequence number.
-unsafe fn publish(hwnd: HWND) -> Result<u32, String> {
+unsafe fn publish(hwnd: HWND, shared: &WinTxShared) -> Result<u32, String> {
     OpenClipboard(Some(hwnd)).map_err(|e| format!("OpenClipboard failed: {e}"))?;
-    let published = publish_formats();
+    let published = publish_formats(shared);
     let closed = CloseClipboard();
     published?;
     closed.map_err(|e| format!("CloseClipboard failed: {e}"))?;
@@ -367,7 +377,7 @@ unsafe fn publish(hwnd: HWND) -> Result<u32, String> {
 /// `publish` closes the clipboard on every path — bailing out while holding it
 /// open (and possibly already emptied) would strand the clipboard and leave
 /// the legacy fallback snapshotting nothing.
-unsafe fn publish_formats() -> Result<(), String> {
+unsafe fn publish_formats(shared: &WinTxShared) -> Result<(), String> {
     EmptyClipboard().map_err(|e| format!("EmptyClipboard failed: {e}"))?;
 
     for (name, value) in [
@@ -393,6 +403,9 @@ unsafe fn publish_formats() -> Result<(), String> {
             }
         }
     }
+
+    // [GRAIN] Attach the Slipstream dictation marker in the same clipboard session.
+    let _ = crate::clipboard_marker::win_set_dictation_marker(&shared.meta);
 
     // NULL handle = delayed rendering: we are only asked for the data (via
     // WM_RENDERFORMAT) when a consumer actually reads it. SetClipboardData
@@ -533,7 +546,7 @@ fn pump_thread(shared: Arc<WinTxShared>, ready: Sender<Result<(), String>>) {
         );
 
         let published = match snapshot_clipboard(hwnd, &shared) {
-            Ok(()) => match publish(hwnd) {
+            Ok(()) => match publish(hwnd, &shared) {
                 Ok(sequence) => Ok(sequence),
                 Err(e) => {
                     // publish may have emptied the clipboard before failing;
@@ -573,6 +586,7 @@ fn pump_thread(shared: Arc<WinTxShared>, ready: Sender<Result<(), String>>) {
 
 pub(super) fn run(
     text: &str,
+    meta: crate::clipboard_marker::DictationMeta, // [GRAIN]
     app_handle: &tauri::AppHandle,
     paste_method: &PasteMethod,
     enigo: &mut enigo::Enigo,
@@ -583,6 +597,7 @@ pub(super) fn run(
     let shared = Arc::new(WinTxShared {
         state: Mutex::new(TxState::new()),
         text: text.to_string(),
+        meta,
         snapshot: Mutex::new(Vec::new()),
         saved_bitmap: Mutex::new(None),
         sequence: Mutex::new(0),

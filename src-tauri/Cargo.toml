@@ -1,7 +1,7 @@
 [package]
 # [GRAIN] Grain's own package name, version and description.
 name = "grain"
-version = "0.0.17"
+version = "0.0.18"
 description = "Grain"
 authors = ["cjpais"]
 edition = "2021"
@@ -261,13 +261,15 @@ objc2-service-management = "0.3.2"
 atspi = { version = "0.30", default-features = false, features = ["connection", "proxies", "tokio", "zbus"] }
 # PRIMARY selection access for Shift+Insert paste (already in the tree via the clipboard plugin).
 arboard = { version = "3.6.1", default-features = false }
+# [GRAIN] Slipstream clipboard marker v1: multi-MIME Wayland/X11 offers (already in Cargo.lock via arboard).
+wl-clipboard-rs = "0.9.3"
+x11rb = "0.13.2"
 gtk-layer-shell = { version = "0.8", features = ["v0_6"] }
 # Renderer policy in src/webkit_renderer.rs compares the linked WebKitGTK
 # version against the release that introduced damage-based compositing.
 webkit2gtk-sys = "2.0"
 gtk = "0.18"
 pulseaudio = "0.3"
-x11rb = "0.13"
 transcribe-cpp = { version = "=0.4.2", default-features = false, features = [
   "dynamic-backends",
   "vulkan",
