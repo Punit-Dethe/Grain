@@ -1,10 +1,12 @@
 # Grain
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB)](https://tauri.app/) [![Rust](https://img.shields.io/badge/Rust-backend-000000)](https://www.rust-lang.org/) [![React](https://img.shields.io/badge/React-frontend-61DAFB)](https://react.dev/)
+
 **Work at the speed of thought.** Grain lets you talk instead of type, anywhere on your computer. Press a key, say what you want to write, and your words appear right where you're typing.
 
 ![Grain's Overview page: dictation, Agent and Prompt Record shortcuts above a list of recent transcriptions](docs/images/grain-overview.png)
 
-[Download](https://github.com/Punit-Dethe/Grain/releases) · [Get started](#getting-started) · [Share an idea](#help-shape-where-grain-goes)
+[Download](https://github.com/Punit-Dethe/Grain/releases) · [Get started](#getting-started) · [Share an idea](#help-shape-where-grain-goes) · [Architecture](#architecture) · [Contribute](#contributing)
 
 The Overview page is where Grain opens. Your shortcuts for dictation, the Agent and Prompt Record sit at the top, and everything you've said is listed below: the words exactly as you spoke them, the AI-tidied version, and the recording to play back.
 
@@ -121,18 +123,75 @@ If there's something you wish Grain did, something that gets in your way, or a d
 
 - **An older clipboard item gets pasted instead of your words:** open Grain, press `Ctrl+Shift+D` to show the Debug settings, then try **Reliable Paste** or increase **Paste Delay (After)**. If it keeps happening, [let us know](https://github.com/Punit-Dethe/Grain/issues) which app you were typing into.
 
+## Architecture
+
+Grain separates desktop presentation, capture, inference and optional AI services.
+
+```mermaid
+flowchart TD
+    A[Microphone and shortcut] --> B[Rust capture coordinator]
+    B --> C[Speech recognition: local or configured cloud]
+    C --> D[Transcript]
+    D --> E[Optional AI cleanup]
+    D --> F[Text output and history]
+    E --> F
+    G[React desktop UI] <--> H[Tauri commands and events]
+    H <--> B
+```
+
+| Component | Responsibility |
+| --- | --- |
+| `src/app` | React desktop interface and recording surfaces |
+| `src-tauri` | Native capture, inference routing, shortcuts and tool execution |
+| `crates/grain-core` | Settings, application context and pure policies |
+| `crates/grain-sdk` | Shared wire types |
+| `crates/grain-recall-mcp` | Optional read access to saved meetings |
+
+For implementation details, including Flow streaming, see the [architecture guide](docs/ARCHITECTURE.md).
+
 ## For developers
 
 Grain is built with Tauri (Rust and React) on top of [Handy](https://github.com/cjpais/handy), an open-source speech-to-text app.
 
+Install stable Rust, Bun, Python 3.11+ and the platform-specific [build prerequisites](docs/BUILD.md) before running:
+
 ```bash
+git clone https://github.com/Punit-Dethe/Grain.git
+cd Grain
 bun install
 bun run tauri dev
 ```
 
+### Quality checks
+
+```bash
+bun run lint
+bun run test:unit
+bun run build
+bun run format:check
+```
+
+For native tests, platform-specific setup and acceptance checks, follow the build guide.
+
 - [Architecture](docs/ARCHITECTURE.md) explains the app, capture, and inference boundaries.
 - [Build guide](docs/BUILD.md) covers prerequisites, platform notes, and release builds.
 - [Upstream maintenance](Upstream/UPSTREAM.md) covers the Handy integration.
+
+## Contributing
+
+Grain welcomes contributions to desktop usability, speech recognition, accessibility, documentation, platform compatibility and testing.
+
+1. Browse [open issues](https://github.com/Punit-Dethe/Grain/issues) or propose an improvement before starting substantial work.
+2. Fork the repository and create a focused branch from `main`.
+3. Follow the [build guide](docs/BUILD.md) and preserve existing behavior.
+4. Run relevant quality checks and document manual verification for native desktop changes.
+5. Open a [pull request](https://github.com/Punit-Dethe/Grain/pulls) describing the change, motivation, tests and any limitations.
+
+When reporting bugs, include your OS, Grain version, relevant settings and reproduction steps. Remove credentials, private transcripts and recordings from logs or screenshots. Avoid committing model weights or unrelated generated artifacts.
+
+### Contributors and acknowledgments
+
+Explore the [people contributing to Grain](https://github.com/Punit-Dethe/Grain/graphs/contributors). Grain builds on [Handy](https://github.com/cjpais/handy); see the [upstream maintenance guide](Upstream/UPSTREAM.md) for integration details.
 
 ## License
 
